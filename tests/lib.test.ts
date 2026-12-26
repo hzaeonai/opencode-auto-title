@@ -85,6 +85,7 @@ test("buildCustomTitleUserPrompt handles initial and update prompts without clos
   })
   assert.match(update, /Current title: 登录接口500鉴权排查/)
   assert.match(update, /reply with exactly: KEEP/i)
+  assert.match(update, /wordy, repeats the same idea across both parts/)
   assert.match(update, /<conversation>/)
 })
 
@@ -93,13 +94,18 @@ test("buildNativeTitlePrompt is format-aware and stays compact", () => {
   assert.match(prompt, /<icon> <object>｜<goal>/)
   assert.match(prompt, /U\+FF5C/)
   assert.match(prompt, /💻 coding\/fix\/refactor/)
-  assert.match(prompt, /within 60 Unicode characters/)
+  assert.match(prompt, /Aim for 14-22 Unicode chars total; hard limit 30/)
   assert.match(prompt, /🔍 登录接口 500｜鉴权中间件排查/)
-  assert.match(prompt, /Reply with ONLY the title/)
-  assert.equal(TITLE_MAX_LENGTH, 60)
-  assert.match(buildNativeTitlePrompt(24), /within 24 Unicode characters/)
-  // OpenCode 2.6.7's built-in title system prompt is about 1,800 characters.
-  assert.equal(prompt.length < 1_500, true)
+  assert.match(prompt, /🧪 Sourcewright｜真机复验/)
+  assert.match(prompt, /🔍 WebSocket 超时｜Key 探测排查/)
+  assert.match(prompt, /NEVER copy raw errors/)
+  assert.match(prompt, /websocket_connection_limit_reached response timeout -> WebSocket 超时/)
+  assert.match(prompt, /never repeat the object/)
+  assert.match(prompt, /Reply with ONLY one line/)
+  assert.equal(TITLE_MAX_LENGTH, 30)
+  assert.match(buildNativeTitlePrompt(24), /hard limit 24/)
+  // Still shorter than OpenCode 2.6.7's built-in title system prompt (about 1,806 characters).
+  assert.equal(prompt.length < 1_800, true)
 })
 
 test("title categories cover every prompt icon, label and example", () => {
@@ -113,6 +119,7 @@ test("title categories cover every prompt icon, label and example", () => {
     assert.ok(category.label.length > 0)
     assert.ok(category.example.startsWith(category.icon))
     assert.match(category.example, /｜/)
+    assert.ok(Array.from(category.example).length <= TITLE_MAX_LENGTH)
   }
 })
 
@@ -246,6 +253,12 @@ test("parseSegmentedTitleResponse enforces total length and preserves structure"
   const plain = parseSegmentedTitleResponse("排查登录接口500错误", 12)
   assert.equal(plain.kind, "title")
   if (plain.kind === "title") assert.equal(Array.from(plain.value).length <= 12, true)
+
+  const verbose = parseSegmentedTitleResponse(
+    "🔍 WebSocket 连接超时问题排查｜Key 探测与重试策略详细分析",
+  )
+  assert.equal(verbose.kind, "title")
+  if (verbose.kind === "title") assert.equal(Array.from(verbose.value).length <= TITLE_MAX_LENGTH, true)
 })
 
 test("cleanPromptText strips instruction noise for local titles", () => {

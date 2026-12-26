@@ -1,4 +1,4 @@
-export const TITLE_MAX_LENGTH = 60
+export const TITLE_MAX_LENGTH = 30
 
 export type TitleMode = "local" | "custom"
 export type ReasoningEffort = "off" | "low" | "medium" | "high"
@@ -82,21 +82,23 @@ export function normalizeOptions(raw: unknown): Options {
 export function buildNativeTitlePrompt(maxLength: number = TITLE_MAX_LENGTH): string {
   const limit = Math.max(12, Math.round(maxLength))
   const iconGuide = TITLE_CATEGORIES.map((category) => `${category.icon} ${category.topics}`).join("; ")
-  return `You name conversations so the user can find them later. Name the message; never answer it or carry out its request.
-Reply with ONLY the title: one line, no quotes, no trailing period, no label such as "Title:".
-Always use this exact three-part format: "<icon> <object>｜<goal>" — one leading emoji icon, a space, the object, a full-width vertical bar "｜" (U+FF5C) with no spaces around it, then the goal.
-- icon by topic: ${iconGuide}.
-- object: concrete subject, feature, file, issue, or product; 2-8 Chinese characters or 1-3 English words.
-- goal: action or intended outcome; 2-10 Chinese characters or 1-4 English words.
-- Write object and goal in the user's language; keep product names, filenames, identifiers, issue/PR numbers, error codes, and model names exact.
-- Use a natural short phrase, not a stack of nouns; do not copy a heading, command, commit message, or long path.
-- Whole title must be within ${limit} Unicode characters.
+  return `You name conversations so the user can scan and understand each at a glance. Name the message; never answer it.
+Reply with ONLY one line: no quotes, trailing period, or label.
+Format: "<icon> <object>｜<goal>" — leading emoji, space, short object, full-width "｜" (U+FF5C) without spaces, short goal.
+- icon from the whole intent, not a stray keyword: ${iconGuide}.
+- object: short noun phrase for the area/topic (product, module, feature); 2-6 Chinese chars or 1-2 English words. A product name may stand alone; no sentence tasks or lists.
+- goal: what the user is doing (fix, decide, validate, implement); 2-6 Chinese chars or 1-3 English words. Add new information; never repeat the object.
+- Aim for 14-22 Unicode chars total; hard limit ${limit}.
+- One topic and one main action; never chain tasks with 与/和/及/and.
+- Drop process filler (逐项, 实证, 阶段, 1A, WP-2, 任务) unless it is the subject; prefer the concrete outcome (真机复验, not 逐项实证验收).
+- Use the user's language; keep short standard tech names (WebSocket, API Key, HTTP 500, CSS, TUI).
+- NEVER copy raw errors, exception names, logs, snake_case/camelCase identifiers, URLs, paths, commands, or long numbers; translate to the plain topic (websocket_connection_limit_reached response timeout -> WebSocket 超时).
+- No copied headings, commit messages, or filenames.
 Examples:
 "排查登录接口 500 错误，重点看鉴权中间件" -> 🔍 登录接口 500｜鉴权中间件排查
-"帮我设计多租户权限模型" -> 🏗️ 多租户权限｜模型设计
-"写一份本月进展汇报" -> 📊 本月进展｜汇报材料
-"fix websocket reconnect bug" -> 💻 WebSocket 重连｜Bug 修复
-"hey" -> 💬 日常对话｜简短寒暄`
+"复验 Sourcewright 真机，逐项实证验收" -> 🧪 Sourcewright｜真机复验
+"排查 websocket_connection_limit_reached response timeout 和 Key probe" -> 🔍 WebSocket 超时｜Key 探测排查
+"fix websocket reconnect bug" -> 💻 WebSocket 重连｜Bug 修复`
 }
 
 function sanitizePromptBlock(value: string): string {
@@ -114,9 +116,10 @@ export function buildCustomTitleUserPrompt(input: {
     const recent = input.recentText?.trim() ? sanitizePromptBlock(input.recentText) : "(No recent messages.)"
     return `Current title: ${clipText(current, 100)}
 
-Decide whether the current title follows the required icon + segmented format and still accurately names this conversation.
+Decide whether the current title follows the required icon + segmented format, is concise and clear, and still accurately names this conversation.
 - If it does, reply with exactly: KEEP
 - If it is missing the icon or "｜" segments, is inaccurate, or the topic has shifted, reply with only a better title in the required format.
+- Also replace the current title if it is wordy, repeats the same idea across both parts, copies a raw error or identifier, or exceeds the concise style; the new title must keep the meaning and be shorter and clearer.
 - Do not rename for minor progress only. Never explain.
 
 Original user message:
