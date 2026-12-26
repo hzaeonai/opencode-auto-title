@@ -165,6 +165,22 @@ export function clipText(value: string, maxLength: number): string {
   return `${chars.slice(0, Math.max(0, maxLength - 1)).join("").trimEnd()}…`
 }
 
+/** Remove configured credentials and common auth echoes before an error is shown or persisted. */
+export function redactSensitiveText(value: string, secrets: readonly string[] = []): string {
+  let text = normalizeMessageText(value)
+  for (const secret of secrets) {
+    const key = secret.trim()
+    if (key) text = text.split(key).join("[REDACTED]")
+  }
+  return text
+    .replace(/(Bearer\s+)[^\s"',;]+/gi, "$1[REDACTED]")
+    .replace(
+      /("?(?:api[_-]?key|authorization|access[_-]?token|refresh[_-]?token|secret|password)"?\s*[:=]\s*"?)[^\s"',;}]+/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9._-]{8,}\b/g, "[REDACTED]")
+}
+
 function clipTail(value: string, maxLength: number): string {
   const normalized = normalizeMessageText(value)
   if (maxLength <= 0) return ""

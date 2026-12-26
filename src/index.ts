@@ -16,6 +16,7 @@ import {
   normalizeOptions,
   parseSegmentedTitleResponse,
   readSessionState as readState,
+  redactSensitiveText,
   splitSegmentedTitle,
   summarizeConversation,
   wasPresetTitleMarkedManual,
@@ -163,7 +164,8 @@ async function requestCustomTitle(
       })
       const text = await response.text()
       if (!response.ok) {
-        const error = new Error(`HTTP ${response.status}${text ? `: ${clipText(text, 240)}` : ""}`) as Error & {
+        const detail = clipText(redactSensitiveText(text, [apiKey]), 240)
+        const error = new Error(`HTTP ${response.status}${detail ? `: ${detail}` : ""}`) as Error & {
           status?: number
         }
         error.status = response.status
@@ -215,6 +217,18 @@ export default Plugin.define({
     }
     const logError = (...parts: unknown[]) => {
       console.error("[opencode-auto-title]", ...parts)
+    }
+
+    const waitForActiveApiKey = async (timeoutMs: number): Promise<string> => {
+      const deadline = Date.now() + timeoutMs
+      while (!disposedRef.value) {
+        const key = activeApiKey()
+        if (key) return key
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) return ""
+        await new Promise<void>((resolve) => setTimeout(resolve, Math.min(50, remaining)))
+      }
+      return ""
     }
 
     const readStoredOptions = async (): Promise<Options | undefined> => {
@@ -572,12 +586,23 @@ export default Plugin.define({
 
     const callCustomModel = async (custom: CustomModelConfig, userPrompt: string): Promise<string> => {
       try {
-        const response = await requestCustomTitle(custom, activeApiKey(), userPrompt)
+        const sentKey = activeApiKey()
+        let response
+        try {
+          response = await requestCustomTitle(custom, sentKey, userPrompt)
+        } catch (error) {
+          const status = (error as { status?: unknown })?.status
+          // A server VM hot reload clears its memory-only key before the GUI heartbeat resyncs it.
+          if (sentKey || status !== 401) throw error
+          const recoveredKey = await waitForActiveApiKey(1800)
+          if (!recoveredKey) throw error
+          response = await requestCustomTitle(custom, recoveredKey, userPrompt)
+        }
         await recordUsageCall({ at: Date.now(), ok: true, usage: response.usage })
         return response.text
       } catch (error) {
         await recordUsageCall({ at: Date.now(), ok: false })
-        throw error
+        throw new Error(redactSensitiveText(errorMessage(error), [activeApiKey()]))
       }
     }
 
@@ -684,7 +709,7 @@ export default Plugin.define({
             action: "failed",
             mode: "custom",
             model: config.custom.model,
-            reason: "任务结束评估 · 请求失败，保持原标题",
+            reason: `任务结束评估 · 请求失败：${clipText(errorMessage(error), 160)}`,
           })
           logError("custom auto-update failed:", errorMessage(error))
         }

@@ -11,7 +11,7 @@
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-eab308?style=flat-square" alt="许可证 · MIT"></a>
   <img src="https://img.shields.io/badge/OpenCode-V2.6.7-3776ab?style=flat-square" alt="OpenCode V2.6.7">
-  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.0-16a34a?style=flat-square" alt="版本 · 0.9.0">
+  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.1-16a34a?style=flat-square" alt="版本 · 0.9.1">
 </p>
 
 </div>
@@ -56,10 +56,10 @@
 
 - OpenCode 会话标题是单个字符串，图标用 emoji、分段用全角 `｜`；受宿主限制无法渲染独立矢量图标组件。
 - 本地模式零新增模型调用，因此不做语义级自动话题更新；需要自动更新时切到自定义模式（任务结束评估）或手动重新命名。
-- 自定义模型仅支持 OpenAI 兼容 `/chat/completions`；费用由自定义模型服务计费。桌面端把 API Key 存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），不写入插件存储或日志；服务端只在内存中持有。系统钥匙串不可用或纯 TUI 时，可通过环境变量 `OPENCODE_AUTO_TITLE_API_KEY` 提供。带 Key 的请求远端仅允许 HTTPS，HTTP 仅允许本机回环地址，并拒绝重定向。
+- 自定义模型仅支持 OpenAI 兼容 `/chat/completions`；费用由自定义模型服务计费。桌面端把 API Key 存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），不写入插件存储或日志；服务端只在内存中持有。OpenCode 热重载服务端而桌面端仍在运行时，桌面端会在重连时立即同步并约每秒把钥匙串中的 Key 重新同步到服务端内存；若后台请求在同步前已因缺少 Key 收到 401，会短暂等待 Key 恢复后重试一次，减少热重载造成的误失败。系统钥匙串不可用或纯 TUI 时，可通过环境变量 `OPENCODE_AUTO_TITLE_API_KEY` 提供。带 Key 的请求远端仅允许 HTTPS，HTTP 仅允许本机回环地址，并拒绝重定向。
 - 外部调度器（如 Antigravity 的 OpenCode runner）创建会话时预置的任务名记为临时标题而非人工改名；自定义模式任务结束时同样评估更新。之后人工改过的标题仍受保护，不会自动覆盖。
 - 模型消耗统计只统计插件发起的自定义模型请求，不包含本地零调用复用或 OpenCode 自身其它调用；自定义响应有 `usage` 时记录实际 token，否则标注估算；只保存每日聚合数字，不保存草稿、密钥或逐条请求内容。
-- 已在 OpenCode 2.6.7 上验证服务端、TUI 与 GUI 类型检查及 23 项单元测试；GUI 与 hook 属 OpenCode V2 实验接口，升级后需复验。
+- 已在 OpenCode 2.6.7 上验证服务端、TUI 与 GUI 类型检查及 24 项单元测试；GUI 与 hook 属 OpenCode V2 实验接口，升级后需复验。
 
 <a name="quick-start"></a>
 
@@ -109,7 +109,7 @@ rsync -a --delete --exclude node_modules --exclude tests --exclude .git ./ "$DES
 - 标题统一为「图标 对象｜目标」；缺图标、半角 \|、JSON 或旧式纯标题由本地解析器补齐并限长 60 字符。
 - 任务结束自动更新：自定义模式下每个新任务完成调用 1 次评估，返回 KEEP 保持或更新；手动保护标题不覆盖。Antigravity 等外部派发器预置的任务名按临时标题处理，任务结束照常评估改名。
 - 桌面与终端统一：桌面原生设置页（设置 → 会话自动命名）与 TUI /auto-title 菜单共用存储、RPC 和规则。
-- 最近决策：桌面设置页可展开「最近决策」，查看最近 200 次已改/未改、前后标题、触发原因与时间，每页 5 条。
+- 最近决策：桌面设置页可展开「最近决策」，查看最近 200 次已改/未改、前后标题、触发原因与时间，每页 5 条。请求失败时会记录经过截断和敏感信息脱敏后的简短原因（例如 HTTP 401/超时），便于判断是鉴权、网络还是上游问题。
 
 ## 常用命令
 

@@ -186,6 +186,8 @@ export default plugin.defineWindow((ctx) => {
   let apiKeySet = false
   let keychainAvailable = false
   let keychainKeySet = false
+  let cachedApiKey = ""
+  let apiKeyRevision = 0
 
   let preview: PreviewPayload | undefined
   let previewLoading = false
@@ -255,6 +257,7 @@ export default plugin.defineWindow((ctx) => {
     keychainAvailable = available
     if (!available) {
       keychainKeySet = false
+      cachedApiKey = ""
       changed.Fire()
       return
     }
@@ -263,10 +266,14 @@ export default plugin.defineWindow((ctx) => {
       const key = typeof secret === "string" ? secret.trim() : ""
       if (!key) {
         keychainKeySet = false
+        cachedApiKey = ""
         changed.Fire()
         return
       }
+      cachedApiKey = key
+      apiKeyRevision += 1
       const res = await rpc<{ apiKeySet: boolean }>("setApiKey", { apiKey: key })
+      if (cachedApiKey !== key) return
       if (!res.ok || !res.json) {
         keychainKeySet = true
         actionError = res.error ?? "系统钥匙串中的 API Key 未能同步到服务端。"
@@ -277,9 +284,28 @@ export default plugin.defineWindow((ctx) => {
       apiKeySet = res.json.apiKeySet === true
     } catch {
       keychainKeySet = false
+      cachedApiKey = ""
       actionError = "无法读取系统钥匙串中的 API Key。"
     } finally {
       changed.Fire()
+    }
+  }
+
+  // OpenCode hot reload can replace the server VM while this GUI VM stays alive. Its memory-only
+  // key is then empty; re-sync the keychain value already read into this closure once per second.
+  const resyncKey = async () => {
+    const key = cachedApiKey
+    if (!key || !keychainKeySet || !Server.IsLive()) return
+    const revision = apiKeyRevision
+    try {
+      const res = await rpc<{ apiKeySet: boolean }>("setApiKey", { apiKey: key })
+      if (revision !== apiKeyRevision || cachedApiKey !== key) return
+      if (res.ok && res.json?.apiKeySet && !apiKeySet) {
+        apiKeySet = true
+        changed.Fire()
+      }
+    } catch {
+      // The next heartbeat retries after the server reconnects.
     }
   }
 
@@ -453,6 +479,8 @@ export default plugin.defineWindow((ctx) => {
             throw new Error(keyRes.error ?? "API Key 未能应用到服务端。")
           }
           keychainKeySet = true
+          cachedApiKey = typedKey
+          apiKeyRevision += 1
           apiKeySet = keyRes.json.apiKeySet === true
           apiKeyEditor.SetText("")
           savedKey = true
@@ -479,6 +507,8 @@ export default plugin.defineWindow((ctx) => {
 
   const reset = async () => {
     if (saving || resetting || !Server.IsLive()) return
+    cachedApiKey = ""
+    apiKeyRevision += 1
     resetting = true
     actionError = ""
     changed.Fire()
@@ -1140,9 +1170,16 @@ export default plugin.defineWindow((ctx) => {
       changed.Fire()
       return
     }
+    // Re-sync immediately after a reconnect instead of waiting for the next heartbeat tick.
+    void resyncKey()
     if (status === "error") void loadConfig()
     else if (status === "ready") void loadDecisions()
   })
+
+  const keyHeartbeat = setInterval(() => {
+    void resyncKey()
+  }, 1000)
+  ctx.Disposing.Connect(() => clearInterval(keyHeartbeat))
 
   task.spawn(async () => {
     await loadConfig()

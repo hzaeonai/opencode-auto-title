@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-auto-title"
 name = "会话自动命名"
-version = "0.9.0"
+version = "0.9.1"
 contract = "1.22"
 entry = "init.ts"
 description = "本地零调用 / 自定义大模型会话自动命名；钥匙串保存 API Key，设置、预览、决策与消耗统计"
