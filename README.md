@@ -1,0 +1,139 @@
+<!-- stack-readme:masthead -->
+<div align="center">
+
+<h1>opencode-auto-title</h1>
+
+<p><strong>OpenCode V2 自动标题插件：默认复用原生 title 调用，可切换自定义 OpenAI 兼容模型；统一生成「图标 对象｜目标」标题，桌面与终端共用设置。</strong></p>
+
+<p><a href="#quick-start"><strong>快速开始</strong></a> &nbsp;·&nbsp; <a href="src/index.ts"><strong>服务端入口</strong></a></p>
+
+<!-- stack-readme:metadata -->
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-eab308?style=flat-square" alt="许可证 · MIT"></a>
+  <img src="https://img.shields.io/badge/OpenCode-V2.6.7-3776ab?style=flat-square" alt="OpenCode V2.6.7">
+  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.6.0-16a34a?style=flat-square" alt="版本 · 0.6.0">
+</p>
+
+</div>
+<!-- stack-readme:masthead:end -->
+
+<!-- stack-readme:hero:start -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/stack-readme/hero-dark.svg">
+    <img width="960" src="assets/stack-readme/hero.svg" alt="首图：原始消息「帮我排查登录接口 500 错误，重点看鉴权中间件，只回复收到，不要改代码」经自动标题命名为「🔍 登录接口 500｜鉴权中间件排查」。标题被拆成图标、对象、目标三段，并标出本地零额外调用、自定义模型、桌面与终端统一、手动标题受保护。">
+  </picture>
+</p>
+<!-- stack-readme:hero:end -->
+
+## 使用示例
+
+会话标题统一为 `图标 对象｜目标`，例如 `🔍 登录接口 500｜鉴权中间件排查`；后台自动流程只改自动标题，手动标题不会被覆盖。插件支持两种模式：
+
+| 模式 | 行为 | 模型调用与成本 |
+| --- | --- | --- |
+| 本地（默认） | 复用 OpenCode 原生 `title` 调用并替换为更短格式提示；子会话用首条消息本地提取标题 | 不新增模型请求；标题系统提示约 1,336 字符（OpenCode 2.6.7 内置约 1,806 字符） |
+| 自定义大模型 | 用 OpenAI 兼容 `/chat/completions` 生成首轮、子会话、预览与重新命名标题；失败回退原生标题 | 每个新会话、预览、重新命名或任务结束评估各 1 次请求，由自定义服务计费 |
+
+自定义模式可独立配置模型 URL、API Key（可选）、模型 ID、思考强度（`off` / `low` / `medium` / `high` → 请求字段 `reasoning_effort`），不使用当前会话或 OpenCode 已配置的模型。
+
+标题统一为「图标 对象｜目标」，图标按主题选择；本地模式与自定义大模型共用同一套格式和分类：
+
+| 图标 | 主题 | 示例 |
+| --- | --- | --- |
+| 💻 | 编码 / 修复 / 重构 | `💻 WebSocket 重连｜Bug 修复` |
+| 🏗️ | 架构 / 设计 / 规划 | `🏗️ 多租户权限｜模型设计` |
+| 🔍 | 调研 / 排查 / 诊断 | `🔍 登录接口 500｜鉴权中间件排查` |
+| 🧪 | 实验 / 测试 / 验证 | `🧪 重试策略｜实验验证` |
+| 📝 | 文档 / 写作 / 整理 | `📝 安装说明｜文档整理` |
+| 📊 | 报告 / 分析 / 总结 | `📊 本月进展｜汇报材料` |
+| 📚 | 学习 / 教程 | `📚 TypeScript 泛型｜学习笔记` |
+| 💬 | 日常 / 其他 | `💬 日常对话｜简短寒暄` |
+
+本地规则在缺少图标或遇到旧式纯标题时，会按对象与目标中的关键词归入相应图标；自定义模式沿用同一套提示词与本地解析兜底。标题最长 60 个字符；对象写具体主题，目标写要完成的动作或想得到的结果。设置页的「命名规则」同步显示标题格式与图标分类。
+
+使用边界：
+
+- OpenCode 会话标题是单个字符串，图标用 emoji、分段用全角 `｜`；受宿主限制无法渲染独立矢量图标组件。
+- 本地模式零新增模型调用，因此不做语义级自动话题更新；需要自动更新时切到自定义模式（任务结束评估）或手动重新命名。
+- 自定义模型仅支持 OpenAI 兼容 `/chat/completions`；API Key 保存在本机插件存储，不是系统钥匙串；费用由自定义模型服务计费。
+- 已在 OpenCode 2.6.7 上验证服务端、TUI 与 GUI 类型检查及 13 项单元测试；GUI 与 hook 属 OpenCode V2 实验接口，升级后需复验。
+
+<a name="quick-start"></a>
+
+## 快速开始
+
+### 让 Agent 安装
+
+```text
+请把当前仓库安装为 OpenCode V2 插件并启用：
+1. 复制到 ~/.config/opencode/plugins/opencode-auto-title（排除 node_modules、tests、.git），保留 package.json、src/、gui/；无需修改 opencode.json。
+2. 提醒我到 设置 → 扩展 → 插件 启用「自动标题」并允许 server-rpc。
+3. 打开 设置 → 自动标题，或在输入框运行 /auto-title。
+```
+
+### 手动安装
+
+1. 在仓库根目录同步安装副本。OpenCode 自动发现该目录，无需改 `opencode.json`：
+
+```sh
+DEST="$HOME/.config/opencode/plugins/opencode-auto-title"
+mkdir -p "$DEST"
+rsync -a --delete --exclude node_modules --exclude tests --exclude .git ./ "$DEST/"
+```
+
+2. 桌面端打开 **设置 → 扩展 → 插件**，找到「自动标题」并启用或点「重新加载」。首次启用会按文件 SHA-256 请求信任，唯一能力是 `server-rpc`；修改插件文件后需重新确认。
+3. 打开 **设置 → 自动标题**，或在输入框运行 `/auto-title`；终端 TUI 同样输入 `/auto-title`。
+
+### 第一次验证
+
+新建会话并发送第一条消息，标题应变成 `图标 对象｜目标`（例如 `🔍 登录接口 500｜鉴权中间件排查`）。已有标题不会在本地模式被自动改写：桌面「最近会话」点「规范标题 / 重新命名」，或 TUI `/auto-title` →「重新命名某个会话…」；自定义模式下该操作调用已保存的自定义模型。
+
+### 模式与配置
+
+- `mode: "local"`（默认）零额外调用；切到 `custom` 时填写模型 URL、API Key（可选）、模型 ID、思考强度并点「保存并生效」。设置在插件存储 `settings:v2`，保存后覆盖 `opencode.json` 同名项，「恢复配置文件值」移除覆盖。
+- 自定义模式可开启「任务结束时自动更新标题」（`autoUpdate`，默认开）：每个新任务完成调用 1 次自定义模型，回 `KEEP` 保持或更新标题；同一任务不重复调用，手动保护会话不自动改。本地模式不做语义级自动更新。
+- 模型 URL 填完整 `/chat/completions` 或 Base URL（如 `https://api.openai.com/v1`）；API Key 仅保存在本机插件存储，不写日志；自定义请求超时 20 秒，失败自动回退 OpenCode 原生标题。
+- 预览与最近会话「重新命名 / 规范标题」使用已保存设置：本地模式为零调用本地格式化，自定义模式调用自定义模型。
+- 手动改过的标题不会被后台自动改写；清空标题或回退为 `New session - …` / `Child session - …` 后重新接管。
+
+**你会得到** · 新会话标题带图标与全角 ｜ 分段；自定义模式下任务结束可自动更新标题，手动标题不被后台覆盖。
+
+## 亮点
+
+- 本地模式（默认）：复用 OpenCode 原生 title 调用并替换为更短格式提示，零新增模型请求，不轮询、无后台任务。
+- 自定义大模型模式：OpenAI 兼容 URL / API Key / 模型 ID / 思考强度，不依赖当前会话或 OpenCode 模型配置。
+- 标题统一为「图标 对象｜目标」；缺图标、半角 \|、JSON 或旧式纯标题由本地解析器补齐并限长 60 字符。
+- 任务结束自动更新：自定义模式下每个新任务完成调用 1 次评估，返回 KEEP 保持或更新；手动保护标题不覆盖。
+- 桌面与终端统一：桌面原生设置页（设置 → 自动标题）与 TUI /auto-title 菜单共用存储、RPC 和规则。
+- 旧会话按需升级：桌面最近会话按钮或 TUI「重新命名某个会话」；删除会话清理状态，多工作区读取最新设置。
+
+## 常用命令
+
+**1. 安装开发依赖**
+
+```sh
+npm install
+```
+
+**2. 运行类型检查与单元测试**
+
+```sh
+npm run check
+```
+
+**3. 仅运行单元测试**
+
+```sh
+npm test
+```
+
+## 使用指南
+
+[服务端入口](src/index.ts) · [桌面设置页](gui/init.ts) · [终端菜单](src/tui.ts) · [RPC 契约](src/rpc.ts)
+
+<a name="license"></a>
+
+## 许可证
+
+[MIT](LICENSE)

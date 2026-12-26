@@ -1,0 +1,198 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460" width="960" height="460" role="img" aria-labelledby="hero-title hero-desc">
+<title id="hero-title">opencode-auto-title · 给每段对话，一个好名字</title>
+<desc id="hero-desc">首图：原始消息「帮我排查登录接口 500 错误，重点看鉴权中间件，只回复收到，不要改代码」经自动标题命名为「🔍 登录接口 500｜鉴权中间件排查」。标题被拆成图标、对象、目标三段；本地模式零额外调用，也支持自定义模型，桌面与终端共用设置，手动标题受保护。</desc>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="960" y2="460" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#090C14"/><stop offset="1" stop-color="#0D1120"/>
+  </linearGradient>
+  <radialGradient id="glowWarm" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#FF6B2C" stop-opacity=".30"/>
+    <stop offset="1" stop-color="#FF6B2C" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="glowCool" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#4C6FFF" stop-opacity=".34"/>
+    <stop offset="1" stop-color="#4C6FFF" stop-opacity="0"/>
+  </radialGradient>
+  <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+    <circle cx="2" cy="2" r="1.25" fill="#FFFFFF"/>
+  </pattern>
+  <clipPath id="canvasClip"><rect x="0" y="0" width="960" height="460" rx="28"/></clipPath>
+  <linearGradient id="frameGrad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#FF6B35"/><stop offset="1" stop-color="#FFB347"/>
+  </linearGradient>
+  <linearGradient id="accentText" x1="178" y1="180" x2="366" y2="240" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FF8A4C"/><stop offset="1" stop-color="#FFD27A"/>
+  </linearGradient>
+  <linearGradient id="underline" x1="176" y1="0" x2="366" y2="0" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FF8A4C"/><stop offset="1" stop-color="#FFCB7A"/>
+  </linearGradient>
+  <linearGradient id="sparkTile" x1="438" y1="50" x2="466" y2="78" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FF9A5C"/><stop offset="1" stop-color="#FF5C2C"/>
+  </linearGradient>
+  <filter id="cardShadow" x="-30%" y="-30%" width="160%" height="180%">
+    <feDropShadow dx="0" dy="20" stdDeviation="22" flood-color="#0B1220" flood-opacity=".55"/>
+  </filter>
+  <filter id="panelShadow" x="-30%" y="-40%" width="160%" height="200%">
+    <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#040812" flood-opacity=".45"/>
+  </filter>
+  <linearGradient id="cardBg" x1="414" y1="36" x2="918" y2="424" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#111828"/><stop offset="1" stop-color="#161F36"/>
+  </linearGradient>
+  <linearGradient id="cardRim" x1="414" y1="36" x2="918" y2="424" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FFA06A" stop-opacity=".85"/>
+    <stop offset=".38" stop-color="#8EA8FF" stop-opacity=".34"/>
+    <stop offset=".7" stop-color="#FFFFFF" stop-opacity=".14"/>
+    <stop offset="1" stop-color="#FFD693" stop-opacity=".52"/>
+  </linearGradient>
+  <radialGradient id="cardCool" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#4C7DFF" stop-opacity=".38"/><stop offset="1" stop-color="#4C7DFF" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="cardWarm" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#FF7A3D" stop-opacity=".30"/><stop offset="1" stop-color="#FF7A3D" stop-opacity="0"/>
+  </radialGradient>
+  <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+    <path d="M32 0H0V32" fill="none" stroke="#FFFFFF" stroke-opacity=".045" stroke-width="1"/>
+  </pattern>
+  <clipPath id="cardClip"><rect x="414" y="36" width="504" height="388" rx="26"/></clipPath>
+  <linearGradient id="beam" x1="0" y1="190" x2="0" y2="242" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FF8A4C" stop-opacity=".15"/><stop offset=".55" stop-color="#FF9A62" stop-opacity=".9"/>
+    <stop offset="1" stop-color="#7EA6FF" stop-opacity=".9"/>
+  </linearGradient>
+  <linearGradient id="pillRim" x1="598" y1="206" x2="734" y2="232" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FF9A62" stop-opacity=".55"/><stop offset="1" stop-color="#8EA8FF" stop-opacity=".38"/>
+  </linearGradient>
+  <linearGradient id="panelBg" x1="440" y1="238" x2="894" y2="370" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#1D2B4B"/><stop offset=".55" stop-color="#17223C"/><stop offset="1" stop-color="#141D33"/>
+  </linearGradient>
+  <linearGradient id="panelRim" x1="440" y1="238" x2="894" y2="370" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FF9A62" stop-opacity=".9"/>
+    <stop offset=".45" stop-color="#FFD08A" stop-opacity=".45"/>
+    <stop offset=".72" stop-color="#8EA8FF" stop-opacity=".42"/>
+    <stop offset="1" stop-color="#9CCBFF" stop-opacity=".78"/>
+  </linearGradient>
+  <linearGradient id="tileGrad" x1="460" y1="280" x2="498" y2="318" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FF9A5C"/><stop offset="1" stop-color="#FF5C2C"/>
+  </linearGradient>
+  <linearGradient id="barGrad" x1="0" y1="283" x2="0" y2="311" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FFC87A"/><stop offset="1" stop-color="#FF7A3D"/>
+  </linearGradient>
+  <linearGradient id="tileShine" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#FFFFFF" stop-opacity=".35"/><stop offset=".5" stop-color="#FFFFFF" stop-opacity="0"/>
+  </linearGradient>
+</defs>
+
+<!-- backdrop -->
+<g clip-path="url(#canvasClip)">
+  <rect width="960" height="460" fill="url(#bg)"/>
+  <rect width="960" height="460" fill="url(#dots)" opacity=".07"/>
+  <circle cx="846" cy="30" r="330" fill="url(#glowWarm)"/>
+  <circle cx="430" cy="466" r="320" fill="url(#glowCool)"/>
+
+  <!-- offset color sheet for depth -->
+  <g transform="rotate(4.5 677 220)">
+    <rect x="442" y="24" width="466" height="392" rx="30" fill="url(#frameGrad)"/>
+    <rect x="442" y="24" width="466" height="392" rx="30" fill="url(#dots)" opacity=".18"/>
+  </g>
+</g>
+<rect x="0.5" y="0.5" width="959" height="459" rx="27.5" fill="none" stroke="#232B3E"/>
+
+<!-- editorial copy -->
+<g font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans SC',system-ui,sans-serif">
+  <rect x="58" y="53" width="228" height="32" rx="16" fill="#FFFFFF0F" stroke="#FFFFFF24"/>
+  <rect x="64" y="59" width="20" height="20" rx="6" fill="url(#sparkTile)"/>
+  <path d="M 74 63.6 Q 74 69 79.4 69 Q 74 69 74 74.4 Q 74 69 68.6 69 Q 74 69 74 63.6 Z" fill="#FFFFFF" opacity="1"/>
+  <text x="92" y="74" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700" letter-spacing="1.25" fill="#FBF7EE">OPENCODE V2 · PLUGIN</text>
+  <text x="298" y="74" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="500" fill="#8390A8">v0.6.0</text>
+
+  <text x="54" y="157" font-size="62" font-weight="800" letter-spacing="-0.6" fill="#F8F4EA">给每段对话</text>
+  <text x="54" y="230" font-size="62" font-weight="800" letter-spacing="-0.6" fill="#F8F4EA">一个<tspan fill="url(#accentText)">好名字</tspan></text>
+  <circle cx="379" cy="220" r="6" fill="#FF8A4C"/>
+  <path d="M182 249 C 224 256, 304 241, 360 248" fill="none" stroke="url(#underline)" stroke-width="6" stroke-linecap="round"/>
+
+  <text x="58" y="293" font-size="15.5" font-weight="500" fill="#A9B4C8">原始消息，自动写成清晰的会话标题。</text>
+  <text x="58" y="321" font-size="15.5" font-weight="500" fill="#A9B4C8">图标 · 对象 · 目标，桌面与终端一眼可寻。</text>
+
+  <!-- mode chips -->
+  <rect x="57" y="354" width="230" height="38" rx="19" fill="#FFFFFF0F" stroke="#FFFFFF24"/>
+  <circle cx="77" cy="373" r="4.2" fill="#5EEAD4"/>
+  <circle cx="77" cy="373" r="7.5" fill="none" stroke="#5EEAD4" stroke-opacity=".28" stroke-width="1.2"/>
+  <text x="91" y="378" font-size="13" font-weight="600" fill="#F8F4EA">本地模式 · 0 次额外调用</text>
+
+  <rect x="299" y="354" width="110" height="38" rx="19" fill="none" stroke="#FFFFFF" stroke-opacity=".26" stroke-width="1.3"/>
+  <path d="M 318 367.8 Q 318 373 323.2 373 Q 318 373 318 378.2 Q 318 373 312.8 373 Q 318 373 318 367.8 Z" fill="#FF9A62" opacity="1"/>
+  <text x="330" y="378" font-size="13" font-weight="600" fill="#F1F4FA">自定义模型</text>
+
+  <text x="58" y="416" font-size="11.8" font-weight="500" letter-spacing=".2" fill="#8390A8">手动标题受保护 · 桌面与终端共用设置</text>
+</g>
+
+<!-- product artifact -->
+<g font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans SC',system-ui,sans-serif">
+  <rect x="414" y="36" width="504" height="388" rx="26" fill="#111828" filter="url(#cardShadow)"/>
+  <rect x="414" y="36" width="504" height="388" rx="26" fill="url(#cardBg)"/>
+
+  <g clip-path="url(#cardClip)">
+    <rect x="414" y="36" width="504" height="388" fill="url(#grid)"/>
+    <circle cx="848" cy="74" r="220" fill="url(#cardCool)"/>
+    <circle cx="470" cy="420" r="200" fill="url(#cardWarm)"/>
+  </g>
+  <rect x="414.75" y="36.75" width="502.5" height="386.5" rx="25.25" fill="none" stroke="url(#cardRim)" stroke-width="1.5"/>
+
+  <!-- window header -->
+  <rect x="438" y="50" width="28" height="28" rx="9" fill="url(#sparkTile)"/>
+  <rect x="438" y="50" width="28" height="28" rx="9" fill="url(#tileShine)"/>
+  <path d="M 452 56.8 Q 452 64 459.2 64 Q 452 64 452 71.2 Q 452 64 444.8 64 Q 452 64 452 56.8 Z" fill="#FFFFFF" opacity="1"/>
+  <text x="476" y="69" font-size="14.5" font-weight="700" letter-spacing=".2" fill="#F8F5ED">自动标题</text>
+  <text x="542" y="69" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="500" fill="#7F92B3">auto-title</text>
+
+  <rect x="808" y="51" width="86" height="26" rx="13" fill="#5EEAD4" fill-opacity=".10" stroke="#5EEAD4" stroke-opacity=".26" stroke-width="1"/>
+  <circle cx="823" cy="64" r="3.6" fill="#5EEAD4"/>
+  <text x="834" y="68" font-size="11.5" font-weight="600" fill="#9AF4E4">已启用</text>
+
+  <path d="M438 92H894" stroke="#FFFFFF" stroke-opacity=".09" stroke-width="1"/>
+
+  <!-- real raw message -->
+  <circle cx="445" cy="112" r="3.2" fill="#FF9A62"/>
+  <text x="455" y="116" font-size="11.5" font-weight="600" letter-spacing="1" fill="#93A6C8">原始消息</text>
+  <rect x="440" y="124" width="454" height="66" rx="16" fill="#FFFFFF" fill-opacity=".055" stroke="#FFFFFF" stroke-opacity=".085" stroke-width="1"/>
+  <text x="459" y="151" font-size="14.5" font-weight="450" fill="#D8DFEF">帮我排查登录接口 500 错误，重点看鉴权中间件，</text>
+  <text x="459" y="174" font-size="14.5" font-weight="450" fill="#8996AF">只回复收到，不要改代码</text>
+
+  <!-- transformation rail -->
+  <path d="M666 190V238" stroke="url(#beam)" stroke-width="2" stroke-linecap="round"/>
+  <path d="M661 232L666 239L671 232" fill="none" stroke="#9DBBFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".9"/>
+  <rect x="598" y="205" width="136" height="27" rx="13.5" fill="#18223A" stroke="url(#pillRim)" stroke-width="1.1"/>
+  <path d="M 628 213.7 Q 628 218.5 632.8 218.5 Q 628 218.5 628 223.3 Q 628 218.5 623.2 218.5 Q 628 218.5 628 213.7 Z" fill="#FFB27D" opacity="1"/>
+  <text x="639" y="222.5" font-size="11.5" font-weight="600" letter-spacing=".3" fill="#FFD4B3">自动提炼标题</text>
+
+  <!-- titled result -->
+  <g filter="url(#panelShadow)">
+    <rect x="440" y="238" width="454" height="132" rx="18" fill="url(#panelBg)"/>
+  </g>
+  <rect x="440.75" y="238.75" width="452.5" height="130.5" rx="17.25" fill="none" stroke="url(#panelRim)" stroke-width="1.5"/>
+
+  <circle cx="447" cy="259" r="2.6" fill="#FFB27D"/>
+  <text x="456" y="263" font-size="11.5" font-weight="600" letter-spacing="1" fill="#9DB0D1">会话标题</text>
+
+  <rect x="460" y="280" width="38" height="38" rx="11" fill="url(#tileGrad)"/>
+  <rect x="460" y="280" width="38" height="38" rx="11" fill="url(#tileShine)"/>
+  <text x="479" y="307" text-anchor="middle" font-family="'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji',sans-serif" font-size="21">🔍</text>
+
+  <text x="510" y="309" font-size="25" font-weight="700" fill="#FAF7F0">登录接口 500</text>
+  <rect x="674" y="282" width="3" height="30" rx="1.5" fill="url(#barGrad)"/>
+  <text x="691" y="309" font-size="25" font-weight="700" fill="#9CCBFF">鉴权中间件排查</text>
+
+  <!-- anatomy captions -->
+  <path d="M479 326V334" stroke="#FFB27D" stroke-opacity=".55" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M584 327V334" stroke="#E7ECF7" stroke-opacity=".35" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M780 327V334" stroke="#9CCBFF" stroke-opacity=".5" stroke-width="1.2" stroke-linecap="round"/>
+  <text x="479" y="349" text-anchor="middle" font-size="11.5" font-weight="600" letter-spacing=".6" fill="#FFB98A">图标</text>
+  <text x="584" y="349" text-anchor="middle" font-size="11.5" font-weight="600" letter-spacing=".6" fill="#DCE4F3" fill-opacity=".86">对象</text>
+  <text x="780" y="349" text-anchor="middle" font-size="11.5" font-weight="600" letter-spacing=".6" fill="#9CCBFF">目标</text>
+
+  <!-- card footer facts -->
+  <rect x="440" y="389" width="10" height="8.5" rx="2.2" fill="none" stroke="#8194B4" stroke-width="1.4"/>
+  <path d="M442.6 389V386.8a2.4 2.4 0 0 1 4.8 0V389" fill="none" stroke="#8194B4" stroke-width="1.4" stroke-linecap="round"/>
+  <text x="458" y="398" font-size="11.8" font-weight="500" fill="#8798B8">手动标题受保护</text>
+  <text x="894" y="398" text-anchor="end" font-size="11.8" font-weight="500" fill="#8798B8">桌面 + 终端 · 统一设置</text>
+</g>
+</svg>

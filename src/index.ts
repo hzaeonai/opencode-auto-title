@@ -1,0 +1,835 @@
+import { Plugin } from "@opencode/plugin"
+import {
+  TITLE_MAX_LENGTH,
+  buildCustomTitleUserPrompt,
+  buildNativeTitlePrompt,
+  cleanPromptText,
+  clipText,
+  formatTitlePreview,
+  isUntitledTitle,
+  normalizeOptions,
+  parseSegmentedTitleResponse,
+  splitSegmentedTitle,
+  summarizeConversation,
+  type CustomModelConfig,
+  type Options,
+} from "./lib.ts"
+import { AutoTitleRpc } from "./rpc.ts"
+
+interface SessionState {
+  autoTitle?: string
+  manual: boolean
+  lastUserCount?: number
+  createdAt: number
+  updatedAt: number
+}
+
+const SETTINGS_STORAGE_KEY = "settings:v2"
+const SESSION_STATE_PREFIX = "auto-title:v1:"
+const BUILTIN_PENDING_WINDOW_MS = 90_000
+
+function sessionStateKey(sessionID: string): string {
+  return `${SESSION_STATE_PREFIX}${sessionID}`
+}
+
+function readState(value: unknown): SessionState | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const raw = value as Record<string, unknown>
+  const now = Date.now()
+  const state: SessionState = {
+    manual: raw.manual === true,
+    createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now,
+  }
+  if (typeof raw.autoTitle === "string" && raw.autoTitle.trim()) state.autoTitle = raw.autoTitle.trim()
+  if (typeof raw.lastUserCount === "number" && Number.isFinite(raw.lastUserCount)) {
+    state.lastUserCount = Math.max(0, Math.round(raw.lastUserCount))
+  }
+  return state
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function customReady(custom: CustomModelConfig): boolean {
+  return Boolean(custom.url.trim() && custom.model.trim())
+}
+
+function customEndpointCandidates(raw: string): string[] {
+  let base = raw.trim()
+  if (!base) return []
+  if (!/^https?:\/\//i.test(base)) base = `http://${base}`
+  base = base.replace(/\/+$/g, "")
+  if (/\/chat\/completions$/i.test(base)) return [base]
+  const candidates = [`${base}/chat/completions`]
+  if (!/\/v\d+(?:\.\d+)?$/i.test(base)) candidates.push(`${base}/v1/chat/completions`)
+  return [...new Set(candidates)]
+}
+
+function extractCustomText(payload: unknown): string {
+  if (!payload || typeof payload !== "object") return ""
+  const data = payload as Record<string, any>
+  const choice = Array.isArray(data.choices) ? data.choices[0] : undefined
+  let content: unknown = choice?.message?.content ?? choice?.text ?? data.output_text ?? data.content
+  if (Array.isArray(content)) {
+    content = content
+      .map((part: any) => {
+        if (typeof part === "string") return part
+        if (typeof part?.text === "string") return part.text
+        if (typeof part?.content === "string") return part.content
+        return ""
+      })
+      .join("")
+  }
+  if (typeof content === "string" && content.trim()) return content.trim()
+  if (Array.isArray(data.output)) {
+    const parts: string[] = []
+    for (const item of data.output) {
+      if (!item || typeof item !== "object") continue
+      if (typeof item.text === "string") parts.push(item.text)
+      if (Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if (typeof part?.text === "string") parts.push(part.text)
+        }
+      }
+    }
+    if (parts.length > 0) return parts.join("\n").trim()
+  }
+  return ""
+}
+
+async function requestCustomTitle(
+  custom: CustomModelConfig,
+  userPrompt: string,
+  timeoutMs: number = 20_000,
+): Promise<string> {
+  const candidates = customEndpointCandidates(custom.url)
+  if (candidates.length === 0) throw new Error("未配置模型 URL")
+  if (!custom.model.trim()) throw new Error("未配置模型 ID")
+  const body: Record<string, unknown> = {
+    model: custom.model.trim(),
+    messages: [
+      { role: "system", content: buildNativeTitlePrompt(TITLE_MAX_LENGTH) },
+      { role: "user", content: userPrompt },
+    ],
+    stream: false,
+  }
+  if (custom.reasoningEffort !== "off") body.reasoning_effort = custom.reasoningEffort
+  const headers: Record<string, string> = { "content-type": "application/json" }
+  if (custom.apiKey) headers.authorization = `Bearer ${custom.apiKey}`
+
+  let lastError: unknown
+  for (let index = 0; index < candidates.length; index += 1) {
+    const endpoint = candidates[index]!
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      })
+      const text = await response.text()
+      if (!response.ok) {
+        const error = new Error(`HTTP ${response.status}${text ? `: ${clipText(text, 240)}` : ""}`) as Error & {
+          status?: number
+        }
+        error.status = response.status
+        throw error
+      }
+      let data: unknown
+      try {
+        data = JSON.parse(text)
+      } catch {
+        throw new Error("自定义模型响应不是合法 JSON")
+      }
+      const content = extractCustomText(data)
+      if (!content) throw new Error("自定义模型响应中没有文本内容")
+      return content
+    } catch (error) {
+      const status = (error as { status?: unknown })?.status
+      if (typeof status === "number" && (status === 404 || status === 405) && index < candidates.length - 1) {
+        lastError = error
+        continue
+      }
+      if (error instanceof Error && error.name === "AbortError") {
+        throw new Error(`自定义模型请求超时（${timeoutMs} ms）`)
+      }
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  throw lastError ?? new Error("无法连接自定义模型")
+}
+
+function redactedOptions(options: Options): Options {
+  return {
+    ...options,
+    custom: {
+      ...options.custom,
+      apiKey: options.custom.apiKey ? "***" : "",
+    },
+  }
+}
+
+export default Plugin.define({
+  id: "opencode-auto-title",
+  async setup(ctx) {
+    const baseOptions: Options = normalizeOptions(ctx.options)
+    let options: Options = baseOptions
+    let savedSettings = false
+
+    const disposedRef = { value: false }
+    const log = (...parts: unknown[]) => {
+      if (process.env.OPENCODE_AUTO_TITLE_DEBUG === "1") console.error("[opencode-auto-title]", ...parts)
+    }
+    const logError = (...parts: unknown[]) => {
+      console.error("[opencode-auto-title]", ...parts)
+    }
+
+    const readStoredOptions = async (): Promise<Options | undefined> => {
+      try {
+        const stored = await ctx.storage.get(SETTINGS_STORAGE_KEY)
+        if (stored && typeof stored === "object" && !Array.isArray(stored)) return normalizeOptions(stored)
+      } catch (error) {
+        logError("failed to read saved settings:", errorMessage(error))
+      }
+      return undefined
+    }
+
+    const initialSaved = await readStoredOptions()
+    if (initialSaved) {
+      options = initialSaved
+      savedSettings = true
+    }
+
+    // Saved GUI/TUI overrides live in shared plugin storage, so every loaded workspace sees them immediately.
+    const effectiveOptions = async (): Promise<Options> => (await readStoredOptions()) ?? baseOptions
+
+    type SessionId = Parameters<typeof ctx.session.get>[0]["sessionID"]
+    const asSessionId = (sessionID: string) => sessionID as SessionId
+    type RuntimeSession = {
+      id?: string
+      parentID?: string | null
+      title?: string | null
+      location?: { directory?: string; workspaceID?: string | null } | null
+      time?: { updated?: number }
+    }
+
+    const pluginLocation = ctx.location as { directory: string; workspaceID?: string | null }
+    const pluginWorkspaceID = pluginLocation.workspaceID ?? undefined
+
+    const sameLocation = (location: unknown): boolean => {
+      if (!location || typeof location !== "object") return false
+      const candidate = location as { directory?: unknown; workspaceID?: unknown }
+      if (typeof candidate.directory !== "string" || candidate.directory !== pluginLocation.directory) return false
+      const candidateWorkspaceID =
+        typeof candidate.workspaceID === "string" && candidate.workspaceID ? candidate.workspaceID : undefined
+      return candidateWorkspaceID === pluginWorkspaceID
+    }
+
+    const states = new Map<string, SessionState | null>()
+    const persistChains = new Map<string, Promise<void>>()
+
+    const loadState = async (sessionID: string): Promise<SessionState | undefined> => {
+      if (states.has(sessionID)) return states.get(sessionID) ?? undefined
+      let raw: unknown
+      try {
+        raw = await ctx.storage.get(sessionStateKey(sessionID))
+      } catch (error) {
+        logError("storage.get failed", sessionID, errorMessage(error))
+      }
+      const parsed = readState(raw)
+      states.set(sessionID, parsed ?? null)
+      return parsed
+    }
+
+    const saveState = (sessionID: string, state: SessionState | undefined): void => {
+      states.set(sessionID, state ?? null)
+      const previous = persistChains.get(sessionID) ?? Promise.resolve()
+      const chain = previous
+        .catch(() => undefined)
+        .then(async () => {
+          const current = states.get(sessionID)
+          if (current) await ctx.storage.set(sessionStateKey(sessionID), current as never)
+          else await ctx.storage.remove(sessionStateKey(sessionID))
+        })
+        .catch((error) => logError("storage.write failed", sessionID, errorMessage(error)))
+      persistChains.set(sessionID, chain)
+    }
+
+    const fetchSession = async (sessionID: string): Promise<RuntimeSession | undefined> => {
+      try {
+        return (await ctx.session.get({ sessionID: asSessionId(sessionID) })) as unknown as RuntimeSession
+      } catch (error) {
+        log("session.get failed", sessionID, errorMessage(error))
+        return undefined
+      }
+    }
+
+    const fetchMessages = async (sessionID: string): Promise<unknown[]> => {
+      try {
+        return (await ctx.session.context({ sessionID: asSessionId(sessionID) })) as unknown as unknown[]
+      } catch (error) {
+        logError("session.context failed", sessionID, errorMessage(error))
+        return []
+      }
+    }
+
+    const currentTitle = (session: RuntimeSession): string => {
+      const raw = typeof session.title === "string" ? session.title.trim() : ""
+      return isUntitledTitle(raw) ? "" : raw
+    }
+
+    const markManual = (sessionID: string, state: SessionState | undefined): void => {
+      const now = Date.now()
+      saveState(sessionID, {
+        manual: true,
+        createdAt: state?.createdAt ?? now,
+        updatedAt: now,
+      })
+    }
+
+    const markAuto = (
+      sessionID: string,
+      title: string,
+      state: SessionState | undefined,
+      userCount?: number,
+    ): void => {
+      const now = Date.now()
+      const next: SessionState = {
+        autoTitle: title,
+        manual: false,
+        createdAt: state?.createdAt ?? now,
+        updatedAt: now,
+      }
+      const count = typeof userCount === "number" ? userCount : state?.lastUserCount
+      if (typeof count === "number") next.lastUserCount = Math.max(0, Math.round(count))
+      saveState(sessionID, next)
+    }
+
+    /** Provenance maps keep track of auto-generated vs manual titles without extra model calls. */
+    const pendingNativeTitle = new Map<string, number>()
+    const pendingUserCount = new Map<string, number>()
+    const pendingLocalUpdate = new Map<string, { title: string; userCount?: number }>()
+
+    const applyLocalTitle = async (
+      sessionID: string,
+      title: string,
+      expectedCurrent: string,
+      userCount?: number,
+    ): Promise<boolean> => {
+      if (disposedRef.value || isUntitledTitle(title)) return false
+      const fresh = await fetchSession(sessionID)
+      if (!fresh || !sameLocation(fresh.location)) return false
+      if (currentTitle(fresh) !== expectedCurrent) return false
+      if (title === expectedCurrent) {
+        markAuto(sessionID, title, await loadState(sessionID), userCount)
+        return true
+      }
+
+      pendingLocalUpdate.set(sessionID, { title, userCount })
+      try {
+        await ctx.session.update({ sessionID: asSessionId(sessionID), title })
+      } catch (error) {
+        if (pendingLocalUpdate.get(sessionID)?.title === title) pendingLocalUpdate.delete(sessionID)
+        logError("session.update failed", sessionID, errorMessage(error))
+        return false
+      }
+
+      if (pendingLocalUpdate.get(sessionID)?.title === title) pendingLocalUpdate.delete(sessionID)
+      const latest = await loadState(sessionID)
+      if (latest?.autoTitle !== title) markAuto(sessionID, title, latest, userCount)
+      return true
+    }
+
+    const handleRenamed = async (sessionID: string, title: string): Promise<void> => {
+      if (disposedRef.value || !sessionID) return
+      if (!(await effectiveOptions()).enabled) return
+      const clean = typeof title === "string" ? title.trim() : ""
+      const now = Date.now()
+      const state = await loadState(sessionID)
+
+      if (isUntitledTitle(clean)) {
+        pendingNativeTitle.delete(sessionID)
+        pendingUserCount.delete(sessionID)
+        pendingLocalUpdate.delete(sessionID)
+        if (state) {
+          saveState(sessionID, {
+            manual: false,
+            createdAt: state.createdAt,
+            updatedAt: now,
+          })
+        }
+        return
+      }
+
+      const localPending = pendingLocalUpdate.get(sessionID)
+      if (localPending?.title === clean) {
+        pendingLocalUpdate.delete(sessionID)
+        markAuto(sessionID, clean, state, localPending.userCount)
+        log("auto-title", sessionID, JSON.stringify(clean))
+        return
+      }
+
+      const nativeAt = pendingNativeTitle.get(sessionID)
+      if (nativeAt !== undefined) {
+        pendingNativeTitle.delete(sessionID)
+        const userCount = pendingUserCount.get(sessionID)
+        pendingUserCount.delete(sessionID)
+        if (now - nativeAt <= BUILTIN_PENDING_WINDOW_MS) {
+          const parsed = parseSegmentedTitleResponse(clean, TITLE_MAX_LENGTH)
+          if (parsed.kind === "title") {
+            if (parsed.value === clean) {
+              markAuto(sessionID, clean, state, userCount)
+              return
+            }
+            const updated = await applyLocalTitle(sessionID, parsed.value, clean, userCount)
+            if (updated) {
+              log("normalized-native-title", sessionID, JSON.stringify({ from: clean, to: parsed.value }))
+              return
+            }
+          }
+        }
+      }
+
+      if (state?.autoTitle === clean) return
+      markManual(sessionID, state)
+    }
+
+    const handleIdle = async (sessionID: string): Promise<void> => {
+      if (disposedRef.value) return
+      const config = await effectiveOptions()
+      if (!config.enabled) return
+      const session = await fetchSession(sessionID)
+      if (!session || !sameLocation(session.location)) return
+      if (session.parentID && !config.includeChildren) return
+
+      const current = currentTitle(session)
+      const state = await loadState(sessionID)
+
+      if (current) {
+        // Custom mode only: at task completion, update top-level non-manual titles with the custom model.
+        if (
+          session.parentID ||
+          config.mode !== "custom" ||
+          !config.autoUpdate ||
+          !customReady(config.custom) ||
+          state?.manual
+        ) {
+          return
+        }
+        const nativeAt = pendingNativeTitle.get(sessionID)
+        if (nativeAt !== undefined && Date.now() - nativeAt <= BUILTIN_PENDING_WINDOW_MS) return
+        const summary = summarizeConversation(await fetchMessages(sessionID))
+        if (!summary.hasText) return
+        const count = Math.max(1, summary.userCount)
+        if (count <= (state?.lastUserCount ?? 0)) return
+        try {
+          const raw = await requestCustomTitle(
+            config.custom,
+            buildCustomTitleUserPrompt({
+              firstUserText: summary.firstUserText || summary.recentText,
+              currentTitle: current,
+              recentText: summary.recentText,
+            }),
+          )
+          const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH, { allowKeep: true })
+          if (parsed.kind === "keep" || (parsed.kind === "title" && parsed.value === current)) {
+            markAuto(sessionID, current, state, count)
+            log("auto-update keep", sessionID, JSON.stringify(current))
+            return
+          }
+          if (parsed.kind === "title") {
+            const updated = await applyLocalTitle(sessionID, parsed.value, current, count)
+            if (updated) log("auto-update title", sessionID, JSON.stringify({ from: current, to: parsed.value }))
+          }
+        } catch (error) {
+          logError("custom auto-update failed:", errorMessage(error))
+        }
+        return
+      }
+
+      // Untitled session: wait for an in-flight native/custom title; otherwise fill locally or with custom model.
+      const nativeAt = pendingNativeTitle.get(sessionID)
+      if (nativeAt !== undefined) {
+        if (Date.now() - nativeAt <= BUILTIN_PENDING_WINDOW_MS) return
+        pendingNativeTitle.delete(sessionID)
+        pendingUserCount.delete(sessionID)
+      }
+
+      const messages = await fetchMessages(sessionID)
+      const summary = summarizeConversation(messages)
+      const rawSource = summary.firstUserText || summary.recentText
+      const source = cleanPromptText(rawSource)
+      if (!source) return
+      const count = Math.max(1, summary.userCount)
+
+      let title: string | undefined
+      let sourceKind = "local-title"
+      if (config.mode === "custom" && customReady(config.custom)) {
+        try {
+          const raw = await requestCustomTitle(
+            config.custom,
+            buildCustomTitleUserPrompt({ firstUserText: rawSource }),
+          )
+          const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH)
+          if (parsed.kind === "title") {
+            title = parsed.value
+            sourceKind = "custom-title"
+          }
+        } catch (error) {
+          logError("custom child title failed; using local title:", errorMessage(error))
+        }
+      }
+      if (!title) {
+        const parsed = parseSegmentedTitleResponse(source, TITLE_MAX_LENGTH)
+        if (parsed.kind === "title") title = parsed.value
+      }
+      if (!title) return
+      const ok = await applyLocalTitle(sessionID, title, "", count)
+      if (ok) log(sourceKind, sessionID, JSON.stringify(title))
+    }
+
+    const persistOptions = async (next: Options, persist: boolean): Promise<void> => {
+      if (persist) await ctx.storage.set(SETTINGS_STORAGE_KEY, { ...next } as never)
+      else await ctx.storage.remove(SETTINGS_STORAGE_KEY)
+      options = next
+      savedSettings = persist
+    }
+
+    const rpcHandlers = {
+      getConfig: async () => {
+        const stored = await readStoredOptions()
+        options = stored ?? baseOptions
+        savedSettings = Boolean(stored)
+        return { options, saved: savedSettings }
+      },
+      updateConfig: async (input: any) => {
+        const next = normalizeOptions(input?.options)
+        await persistOptions(next, true)
+        log("settings updated", JSON.stringify(redactedOptions(next)))
+        return { options }
+      },
+      resetConfig: async () => {
+        await persistOptions(baseOptions, false)
+        log("settings reset to config")
+        return { options }
+      },
+      previewTitle: async (input: any) => {
+        const text = typeof input?.text === "string" ? input.text.trim() : ""
+        const started = Date.now()
+        const elapsed = () => Math.max(0, Date.now() - started)
+        const config = await effectiveOptions()
+        const fail = (mode: "local" | "custom", message: string, model = "") => ({
+          mode,
+          action: "error",
+          before: text,
+          title: "",
+          icon: "",
+          subject: "",
+          goal: "",
+          error: message,
+          model,
+          latencyMs: elapsed(),
+        })
+        if (!text) {
+          return fail(config.mode, "请输入标题或消息文本", config.mode === "custom" ? config.custom.model : "")
+        }
+        if (config.mode === "custom") {
+          if (!customReady(config.custom)) {
+            return fail("custom", "自定义模式尚未填写模型 URL 和模型 ID，请先配置并保存", config.custom.model)
+          }
+          try {
+            const raw = await requestCustomTitle(
+              config.custom,
+              buildCustomTitleUserPrompt({ firstUserText: text }),
+            )
+            const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH)
+            if (parsed.kind !== "title") return fail("custom", "自定义模型没有返回可用的标题", config.custom.model)
+            const segmented = splitSegmentedTitle(parsed.value)
+            return {
+              mode: "custom",
+              action: "title",
+              before: text,
+              title: segmented.title,
+              icon: segmented.icon,
+              subject: segmented.subject,
+              goal: segmented.goal,
+              error: "",
+              model: config.custom.model,
+              latencyMs: elapsed(),
+            }
+          } catch (error) {
+            return fail("custom", errorMessage(error), config.custom.model)
+          }
+        }
+        const formatted = formatTitlePreview(text, TITLE_MAX_LENGTH)
+        if (!formatted) return fail("local", "无法规范化输入内容")
+        return {
+          mode: "local",
+          action: "title",
+          before: formatted.before,
+          title: formatted.title,
+          icon: formatted.icon,
+          subject: formatted.subject,
+          goal: formatted.goal,
+          error: "",
+          model: "",
+          latencyMs: 0,
+        }
+      },
+      normalizeSession: async (input: any) => {
+        const sessionID = typeof input?.sessionID === "string" ? input.sessionID.trim() : ""
+        if (!sessionID) return { action: "error", title: "", error: "缺少会话 ID" }
+        const session = await fetchSession(sessionID)
+        if (!session || !sameLocation(session.location)) {
+          return { action: "error", title: "", error: "找不到当前项目中的这个会话" }
+        }
+        const config = await effectiveOptions()
+        const current = currentTitle(session)
+        const state = await loadState(sessionID)
+        const summary = summarizeConversation(await fetchMessages(sessionID))
+        const rawSource = summary.firstUserText || summary.recentText
+        const count = Math.max(1, summary.userCount)
+
+        let nextTitle: string | undefined
+        let keep = false
+        if (config.mode === "custom" && customReady(config.custom)) {
+          try {
+            const raw = await requestCustomTitle(
+              config.custom,
+              buildCustomTitleUserPrompt({
+                firstUserText: rawSource || current,
+                currentTitle: current || undefined,
+                recentText: current ? summary.recentText : undefined,
+              }),
+            )
+            const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH, { allowKeep: Boolean(current) })
+            if (parsed.kind === "keep") keep = true
+            else if (parsed.kind === "title") nextTitle = parsed.value
+            else throw new Error("自定义模型没有返回可用的标题")
+          } catch (error) {
+            logError("custom rename failed; using local format:", errorMessage(error))
+          }
+        }
+        if (!keep && !nextTitle) {
+          const source = current || cleanPromptText(rawSource)
+          if (!source) {
+            return { action: "error", title: "", error: "这个会话还没有可用于命名的文本" }
+          }
+          const parsed = parseSegmentedTitleResponse(source, TITLE_MAX_LENGTH)
+          if (parsed.kind !== "title") {
+            return { action: "error", title: "", error: "无法生成标题" }
+          }
+          nextTitle = parsed.value
+        }
+        if (keep) {
+          markAuto(sessionID, current, state, count)
+          return { action: "keep", title: current, error: "" }
+        }
+        if (!nextTitle) return { action: "error", title: "", error: "无法生成标题" }
+        if (nextTitle === current) {
+          markAuto(sessionID, current, state, count)
+          return { action: "keep", title: current, error: "" }
+        }
+        // Explicit user action from the GUI/TUI: hand this session to automatic management.
+        if (state) {
+          saveState(sessionID, {
+            manual: false,
+            createdAt: state.createdAt,
+            updatedAt: Date.now(),
+          })
+        }
+        const updated = await applyLocalTitle(sessionID, nextTitle, current, count)
+        if (!updated) {
+          return {
+            action: "error",
+            title: "",
+            error: "标题未更新：会话标题在生成期间发生了变化",
+          }
+        }
+        return { action: "title", title: nextTitle, error: "" }
+      },
+      listSessions: async (input: any) => {
+        const requested = typeof input?.limit === "number" && Number.isFinite(input.limit) ? input.limit : 12
+        const limit = Math.min(50, Math.max(1, Math.round(requested)))
+        const sessions: Array<{
+          id: string
+          title: string
+          parentID: string
+          status: "auto" | "manual" | "untracked" | "untitled"
+          autoTitle: string
+          updatedAt: number
+        }> = []
+        try {
+          const page = (await ctx.session.list({
+            directory: pluginLocation.directory,
+            limit,
+          })) as unknown
+          const list = Array.isArray(page)
+            ? page
+            : Array.isArray((page as { data?: unknown })?.data)
+              ? (page as { data: unknown[] }).data
+              : []
+          for (const item of list) {
+            if (!item || typeof item !== "object") continue
+            const session = item as RuntimeSession
+            if (!sameLocation(session.location)) continue
+            const id = typeof session.id === "string" ? session.id : ""
+            if (!id) continue
+            const rawTitle = typeof session.title === "string" ? session.title.trim() : ""
+            const untitled = isUntitledTitle(rawTitle)
+            const state = await loadState(id)
+            const status = untitled
+              ? "untitled"
+              : state?.manual
+                ? "manual"
+                : state?.autoTitle === rawTitle
+                  ? "auto"
+                  : "untracked"
+            const updatedRaw = Number(session.time?.updated ?? 0)
+            sessions.push({
+              id,
+              title: untitled ? "" : rawTitle,
+              parentID: typeof session.parentID === "string" ? session.parentID : "",
+              status,
+              autoTitle: state?.autoTitle ?? "",
+              updatedAt: Number.isFinite(updatedRaw) && updatedRaw > 0 ? Math.round(updatedRaw) : 0,
+            })
+          }
+        } catch (error) {
+          log("session.list failed", errorMessage(error))
+        }
+        sessions.sort((left, right) => right.updatedAt - left.updatedAt)
+        return { sessions: sessions.slice(0, limit) }
+      },
+    }
+
+    const registrations: Array<{ dispose: () => Promise<void> | void }> = []
+
+    // Title hook: local mode reuses OpenCode's single native call; custom mode calls the configured model instead.
+    registrations.push(
+      await ctx.session.hook("title", async (event) => {
+        if (disposedRef.value || event.result !== undefined) return
+        const config = await effectiveOptions()
+        if (!config.enabled) return
+        const sessionID = String(event.sessionID)
+        const session = await fetchSession(sessionID)
+        if (!session || !sameLocation(session.location)) return
+        pendingNativeTitle.set(sessionID, Date.now())
+
+        if (config.mode === "custom" && customReady(config.custom)) {
+          try {
+            const summary = summarizeConversation(await fetchMessages(sessionID))
+            pendingUserCount.set(sessionID, Math.max(1, summary.userCount))
+            const rawSource = summary.firstUserText || summary.recentText
+            const source = cleanPromptText(rawSource) || rawSource
+            if (!source) throw new Error("没有可用于标题的消息文本")
+            const raw = await requestCustomTitle(
+              config.custom,
+              buildCustomTitleUserPrompt({ firstUserText: source }),
+            )
+            const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH)
+            if (parsed.kind !== "title") throw new Error("自定义模型没有返回可用的标题")
+            event.result = parsed.value
+            log("custom title set", sessionID, JSON.stringify(parsed.value))
+          } catch (error) {
+            // Leave event.system untouched so OpenCode's native title call runs as fallback.
+            logError("custom title failed; falling back to native title:", errorMessage(error))
+          }
+          return
+        }
+
+        pendingUserCount.set(sessionID, 1)
+        event.system.splice(0, event.system.length, {
+          type: "text",
+          text: buildNativeTitlePrompt(TITLE_MAX_LENGTH),
+        })
+        log("native title prompt replaced", sessionID)
+      }),
+    )
+
+    // Zero-cost local fallback: child sessions (where native title never runs) and missing titles.
+    registrations.push(
+      await ctx.session.hook("experimental.idle", (event) => {
+        if (disposedRef.value) return
+        void handleIdle(String(event.sessionID)).catch((error) =>
+          log("local idle naming failed", errorMessage(error)),
+        )
+      }),
+    )
+
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({
+          types: ["session.renamed", "session.deleted"],
+          signal: controller.signal,
+        })) {
+          if (disposedRef.value) break
+          const rawEvent = event as unknown as {
+            type?: string
+            location?: unknown
+            data?: { sessionID?: unknown; title?: unknown }
+          }
+          const sessionID = typeof rawEvent.data?.sessionID === "string" ? rawEvent.data.sessionID : ""
+          if (!sessionID) continue
+
+          if (rawEvent.type === "session.deleted") {
+            if (rawEvent.location && !sameLocation(rawEvent.location)) continue
+            if (!states.has(sessionID) && !pendingNativeTitle.has(sessionID)) {
+              const persisted = await loadState(sessionID)
+              if (!persisted) continue
+            }
+            pendingNativeTitle.delete(sessionID)
+            pendingUserCount.delete(sessionID)
+            pendingLocalUpdate.delete(sessionID)
+            saveState(sessionID, undefined)
+            log("removed-state", sessionID)
+            continue
+          }
+
+          const title = typeof rawEvent.data?.title === "string" ? rawEvent.data.title : ""
+          if (rawEvent.location) {
+            if (!sameLocation(rawEvent.location)) {
+              const session = await fetchSession(sessionID)
+              if (!session || !sameLocation(session.location)) continue
+            }
+          } else {
+            const session = await fetchSession(sessionID)
+            if (!session || !sameLocation(session.location)) continue
+          }
+          await handleRenamed(sessionID, title)
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) logError("session event subscription failed", errorMessage(error))
+      }
+    })()
+
+    try {
+      const rpcRegistration = await ctx.rpc.register(AutoTitleRpc, rpcHandlers)
+      registrations.push(rpcRegistration)
+    } catch (error) {
+      logError("rpc registration failed", errorMessage(error))
+    }
+
+    log("ready", JSON.stringify({ location: pluginLocation.directory, options, savedSettings }))
+
+    return async () => {
+      disposedRef.value = true
+      controller.abort()
+      for (const registration of registrations) {
+        try {
+          await registration.dispose()
+        } catch (error) {
+          log("hook dispose failed", errorMessage(error))
+        }
+      }
+      await Promise.allSettled([...persistChains.values()])
+    }
+  },
+})

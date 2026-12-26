@@ -1,0 +1,549 @@
+export const TITLE_MAX_LENGTH = 60
+
+export type TitleMode = "local" | "custom"
+export type ReasoningEffort = "off" | "low" | "medium" | "high"
+
+export interface TitleCategory {
+  readonly icon: string
+  readonly topics: string
+  readonly label: string
+  readonly example: string
+}
+
+/** Shared by the title prompt, README and settings reference. */
+export const TITLE_CATEGORIES: readonly TitleCategory[] = [
+  { icon: "💻", topics: "coding/fix/refactor", label: "编码 / 修复 / 重构", example: "💻 WebSocket 重连｜Bug 修复" },
+  { icon: "🏗️", topics: "architecture/design/planning", label: "架构 / 设计 / 规划", example: "🏗️ 多租户权限｜模型设计" },
+  { icon: "🔍", topics: "research/debugging/diagnosis", label: "调研 / 排查 / 诊断", example: "🔍 登录接口 500｜鉴权中间件排查" },
+  { icon: "🧪", topics: "experiment/test/validation", label: "实验 / 测试 / 验证", example: "🧪 重试策略｜实验验证" },
+  { icon: "📝", topics: "docs/writing/organizing", label: "文档 / 写作 / 整理", example: "📝 安装说明｜文档整理" },
+  { icon: "📊", topics: "report/analysis/summary", label: "报告 / 分析 / 总结", example: "📊 本月进展｜汇报材料" },
+  { icon: "📚", topics: "learning/tutorial", label: "学习 / 教程", example: "📚 TypeScript 泛型｜学习笔记" },
+  { icon: "💬", topics: "everyday/other", label: "日常 / 其他", example: "💬 日常对话｜简短寒暄" },
+]
+
+export interface CustomModelConfig {
+  url: string
+  apiKey: string
+  model: string
+  reasoningEffort: ReasoningEffort
+}
+
+export interface Options {
+  mode: TitleMode
+  enabled: boolean
+  includeChildren: boolean
+  autoUpdate: boolean
+  custom: CustomModelConfig
+}
+
+const DEFAULT_CUSTOM: CustomModelConfig = {
+  url: "",
+  apiKey: "",
+  model: "",
+  reasoningEffort: "off",
+}
+
+export const DEFAULT_OPTIONS: Readonly<Options> = Object.freeze({
+  mode: "local",
+  enabled: true,
+  includeChildren: true,
+  autoUpdate: true,
+  custom: DEFAULT_CUSTOM,
+})
+
+function textField(value: unknown): string {
+  return typeof value === "string" ? value.trim() : ""
+}
+
+export function normalizeOptions(raw: unknown): Options {
+  const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const rawCustom =
+    input.custom && typeof input.custom === "object" ? (input.custom as Record<string, unknown>) : {}
+  const effort = rawCustom.reasoningEffort
+  return {
+    mode: input.mode === "custom" ? "custom" : "local",
+    enabled: typeof input.enabled === "boolean" ? input.enabled : DEFAULT_OPTIONS.enabled,
+    includeChildren:
+      typeof input.includeChildren === "boolean" ? input.includeChildren : DEFAULT_OPTIONS.includeChildren,
+    autoUpdate: typeof input.autoUpdate === "boolean" ? input.autoUpdate : DEFAULT_OPTIONS.autoUpdate,
+    custom: {
+      url: textField(rawCustom.url),
+      apiKey: textField(rawCustom.apiKey),
+      model: textField(rawCustom.model),
+      reasoningEffort:
+        effort === "low" || effort === "medium" || effort === "high" || effort === "off" ? effort : "off",
+    },
+  }
+}
+
+/**
+ * Replacement system prompt for OpenCode's single native title request.
+ * It is shorter than the built-in title prompt and adds the icon + segmented format,
+ * so the host still makes exactly one title call and its prompt tokens do not grow.
+ */
+export function buildNativeTitlePrompt(maxLength: number = TITLE_MAX_LENGTH): string {
+  const limit = Math.max(12, Math.round(maxLength))
+  const iconGuide = TITLE_CATEGORIES.map((category) => `${category.icon} ${category.topics}`).join("; ")
+  return `You name conversations so the user can find them later. Name the message; never answer it or carry out its request.
+Reply with ONLY the title: one line, no quotes, no trailing period, no label such as "Title:".
+Always use this exact three-part format: "<icon> <object>｜<goal>" — one leading emoji icon, a space, the object, a full-width vertical bar "｜" (U+FF5C) with no spaces around it, then the goal.
+- icon by topic: ${iconGuide}.
+- object: concrete subject, feature, file, issue, or product; 2-8 Chinese characters or 1-3 English words.
+- goal: action or intended outcome; 2-10 Chinese characters or 1-4 English words.
+- Write object and goal in the user's language; keep product names, filenames, identifiers, issue/PR numbers, error codes, and model names exact.
+- Use a natural short phrase, not a stack of nouns; do not copy a heading, command, commit message, or long path.
+- Whole title must be within ${limit} Unicode characters.
+Examples:
+"排查登录接口 500 错误，重点看鉴权中间件" -> 🔍 登录接口 500｜鉴权中间件排查
+"帮我设计多租户权限模型" -> 🏗️ 多租户权限｜模型设计
+"写一份本月进展汇报" -> 📊 本月进展｜汇报材料
+"fix websocket reconnect bug" -> 💻 WebSocket 重连｜Bug 修复
+"hey" -> 💬 日常对话｜简短寒暄`
+}
+
+function sanitizePromptBlock(value: string): string {
+  return normalizeMessageText(value).replace(/<\s*\/\s*(message|conversation|current_title)\s*>/gi, "[closing tag removed]")
+}
+
+export function buildCustomTitleUserPrompt(input: {
+  readonly firstUserText: string
+  readonly currentTitle?: string
+  readonly recentText?: string
+}): string {
+  const first = input.firstUserText.trim() ? sanitizePromptBlock(input.firstUserText) : "(The message contained no text.)"
+  const current = input.currentTitle?.trim()
+  if (current) {
+    const recent = input.recentText?.trim() ? sanitizePromptBlock(input.recentText) : "(No recent messages.)"
+    return `Current title: ${clipText(current, 100)}
+
+Decide whether the current title follows the required icon + segmented format and still accurately names this conversation.
+- If it does, reply with exactly: KEEP
+- If it is missing the icon or "｜" segments, is inaccurate, or the topic has shifted, reply with only a better title in the required format.
+- Do not rename for minor progress only. Never explain.
+
+Original user message:
+<message>
+${first}
+</message>
+
+Recent conversation:
+<conversation>
+${recent}
+</conversation>
+
+Reply with only KEEP or the new title.`
+  }
+  return `Name this conversation from its first user message.
+
+<message>
+${first}
+</message>
+
+Reply with only the title in the required format.`
+}
+
+const FALLBACK_TITLE = /^(?:New|Child) session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+
+export function isUntitledTitle(title: unknown): boolean {
+  if (typeof title !== "string") return true
+  const trimmed = title.trim()
+  return trimmed.length === 0 || FALLBACK_TITLE.test(trimmed)
+}
+
+export function normalizeMessageText(value: string): string {
+  return value
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u0000/g, "")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .trim()
+}
+
+export function clipText(value: string, maxLength: number): string {
+  const normalized = normalizeMessageText(value)
+  if (maxLength <= 0) return ""
+  const chars = Array.from(normalized)
+  if (chars.length <= maxLength) return normalized
+  return `${chars.slice(0, Math.max(0, maxLength - 1)).join("").trimEnd()}…`
+}
+
+function clipTail(value: string, maxLength: number): string {
+  const normalized = normalizeMessageText(value)
+  if (maxLength <= 0) return ""
+  const chars = Array.from(normalized)
+  if (chars.length <= maxLength) return normalized
+  return `…${chars.slice(chars.length - Math.max(0, maxLength - 1)).join("").trimStart()}`
+}
+
+const SUMMARY_LIMITS = { maxRecentChars: 4_500, maxMessageChars: 1_200 } as const
+
+export interface ConversationSummary {
+  readonly userCount: number
+  readonly firstUserText: string
+  readonly recentText: string
+  readonly hasText: boolean
+}
+
+interface TranscriptEntry {
+  readonly role: "user" | "assistant"
+  readonly text: string
+}
+
+function extractAssistantText(content: unknown): string {
+  if (typeof content === "string") return normalizeMessageText(content)
+  if (!Array.isArray(content)) return ""
+  const parts: string[] = []
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue
+    const record = part as Record<string, unknown>
+    if (record.type === "text" && typeof record.text === "string") parts.push(record.text)
+  }
+  return normalizeMessageText(parts.join("\n"))
+}
+
+export function summarizeConversation(
+  messages: unknown,
+  limits: { readonly maxRecentChars: number; readonly maxMessageChars: number } = SUMMARY_LIMITS,
+): ConversationSummary {
+  const list = Array.isArray(messages) ? messages : []
+  const entries: TranscriptEntry[] = []
+  let userCount = 0
+  let firstUserIndex = -1
+  let firstUserText = ""
+
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue
+    const message = item as Record<string, unknown>
+    if (message.type === "user") {
+      userCount += 1
+      const text = typeof message.text === "string" ? normalizeMessageText(message.text) : ""
+      if (text) {
+        if (firstUserIndex === -1) {
+          firstUserIndex = entries.length
+          firstUserText = text
+        }
+        entries.push({ role: "user", text })
+      }
+      continue
+    }
+    if (message.type === "assistant") {
+      const text = extractAssistantText(message.content)
+      if (text) entries.push({ role: "assistant", text })
+    }
+  }
+
+  const recentParts: string[] = []
+  for (const [index, entry] of entries.entries()) {
+    if (index === firstUserIndex) continue
+    const label = entry.role === "user" ? "User" : "Assistant"
+    recentParts.push(`${label}: ${clipText(entry.text, limits.maxMessageChars)}`)
+  }
+
+  let recentText = ""
+  for (let index = recentParts.length - 1; index >= 0; index -= 1) {
+    const part = recentParts[index]!
+    const candidate = recentText ? `${part}\n\n${recentText}` : part
+    if (Array.from(candidate).length > limits.maxRecentChars) {
+      if (!recentText) recentText = clipTail(part, limits.maxRecentChars)
+      break
+    }
+    recentText = candidate
+  }
+
+  return {
+    userCount,
+    firstUserText,
+    recentText,
+    hasText: Boolean(firstUserText || recentText),
+  }
+}
+
+export type TitleParse =
+  | { readonly kind: "title"; readonly value: string }
+  | { readonly kind: "keep" }
+  | { readonly kind: "empty" }
+
+function stripWrappingQuotes(value: string): string {
+  let result = value.trim()
+  const pairs: ReadonlyArray<readonly [string, string]> = [
+    ['"', '"'],
+    ["'", "'"],
+    ["`", "`"],
+    ["“", "”"],
+    ["‘", "’"],
+    ["「", "」"],
+    ["『", "』"],
+    ["《", "》"],
+  ]
+  let changed = true
+  while (changed) {
+    changed = false
+    result = result.trim()
+    for (const [left, right] of pairs) {
+      if (result.length >= left.length + right.length && result.startsWith(left) && result.endsWith(right)) {
+        result = result.slice(left.length, result.length - right.length).trim()
+        changed = true
+        break
+      }
+    }
+  }
+  return result.replace(/^[`"'“”‘’]+/, "").replace(/[`"'“”‘’]+$/, "").trim()
+}
+
+function stripLineFormatting(rawLine: string): string {
+  let line = rawLine.trim()
+  line = line.replace(/^(?:[-*•]\s+)/, "")
+  line = line.replace(/^(?:session\s+title|conversation\s+title|title|会话标题|对话标题|标题)\s*[:：]\s*/i, "")
+  line = line.replace(/^<title>\s*/i, "").replace(/\s*<\/title>$/i, "")
+  if (line.startsWith("**") && line.endsWith("**") && line.length > 4) line = line.slice(2, -2)
+  if (line.startsWith("__") && line.endsWith("__") && line.length > 4) line = line.slice(2, -2)
+  line = stripWrappingQuotes(line)
+  line = line.replace(/^[`*]+/, "").replace(/[`*]+$/, "").trim()
+  return stripWrappingQuotes(line).replace(/\s+/g, " ").trim()
+}
+
+export function parseTitleResponse(
+  raw: unknown,
+  maxLength: number,
+  settings: { readonly allowKeep?: boolean } = {},
+): TitleParse {
+  if (typeof raw !== "string") return { kind: "empty" }
+  const text = raw.replace(/\r\n?/g, "\n").replace(/\u0000/g, "")
+  const lines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("```"))
+  const first = lines[0]
+  if (!first) return { kind: "empty" }
+
+  let line = stripLineFormatting(first)
+  line = line.replace(/[.。]+$/g, "").trim()
+  if (!line) return { kind: "empty" }
+
+  if (settings.allowKeep && /^keep$/i.test(line)) return { kind: "keep" }
+  if (!settings.allowKeep && /^keep$/i.test(line)) return { kind: "empty" }
+  if (/^[\p{P}\p{S}\s]+$/u.test(line)) return { kind: "empty" }
+
+  const limit = Math.max(1, maxLength)
+  const chars = Array.from(line)
+  if (chars.length > limit) line = chars.slice(0, limit).join("").trim()
+  line = line.replace(/[.。]+$/g, "").trim()
+  if (!line) return { kind: "empty" }
+  if (settings.allowKeep && /^keep$/i.test(line)) return { kind: "keep" }
+  return { kind: "title", value: line }
+}
+
+const LEADING_EMOJI = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u
+
+function splitLeadingEmoji(value: string): { icon: string; rest: string } | undefined {
+  const match = value.match(LEADING_EMOJI)
+  if (!match) return undefined
+  return { icon: match[1] ?? "", rest: value.slice(match[0].length).trim() }
+}
+
+function fallbackIcon(text: string): string {
+  if (/(架构|设计|规划|方案|重构|architecture|design|refactor|planning)/i.test(text)) return "🏗️"
+  if (/(调研|排查|诊断|定位|分析|research|investigat|debug|diagnos|analy)/i.test(text)) return "🔍"
+  if (/(预研|实验|验证|测试|prototype|experiment|validat|test)/i.test(text)) return "🧪"
+  if (/(文档|说明|readme|docs?|writing|整理)/i.test(text)) return "📝"
+  if (/(汇报|总结|报告|周报|report|summary|slide|presentation)/i.test(text)) return "📊"
+  if (/(学习|教程|learn|tutorial|guide)/i.test(text)) return "📚"
+  if (/(开发|实现|修复|新增|插件|代码|implement|fix|feature|plugin|code|bug)/i.test(text)) return "💻"
+  return "💬"
+}
+
+function fallbackGoal(text: string): string {
+  return /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/u.test(text) ? "要点梳理" : "Key points"
+}
+
+function formatSegmented(
+  icon: string,
+  subject: string,
+  goal: string,
+  maxLength: number,
+  sourceText: string,
+): string | undefined {
+  const limit = Math.max(8, Math.round(maxLength))
+  let cleanIcon = normalizeMessageText(icon).replace(/\s+/g, "")
+  if (!/^\p{Extended_Pictographic}/u.test(cleanIcon) || Array.from(cleanIcon).length > 3) {
+    cleanIcon = fallbackIcon(`${subject} ${goal} ${sourceText}`)
+  }
+  const cleanSubject = normalizeMessageText(subject)
+    .replace(/[｜|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+  let cleanGoal = normalizeMessageText(goal)
+    .replace(/[｜|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+  if (!cleanSubject) return undefined
+  if (!cleanGoal) cleanGoal = fallbackGoal(cleanSubject)
+  let title = `${cleanIcon} ${cleanSubject}｜${cleanGoal}`.replace(/[.。]+$/u, "").trim()
+  const chars = Array.from(title)
+  if (chars.length > limit) {
+    const prefix = `${cleanIcon} ${cleanSubject}｜`
+    const prefixChars = Array.from(prefix)
+    if (prefixChars.length + 2 <= limit) {
+      const room = limit - prefixChars.length
+      const goalChars = Array.from(cleanGoal)
+      const shortenedGoal = `${goalChars.slice(0, Math.max(1, room - 1)).join("").trimEnd()}…`
+      title = `${prefix}${shortenedGoal}`
+    } else {
+      title = `${prefixChars.slice(0, limit - 1).join("").trimEnd()}…`
+    }
+  }
+  return title
+}
+
+function segmentedFromJson(raw: string, maxLength: number): string | undefined {
+  const match = raw.match(/\{[\s\S]*\}/)
+  if (!match) return undefined
+  try {
+    const parsed = JSON.parse(match[0]) as Record<string, unknown>
+    const icon =
+      typeof parsed.icon === "string"
+        ? parsed.icon
+        : typeof parsed.emoji === "string"
+          ? parsed.emoji
+          : typeof parsed.categoryIcon === "string"
+            ? parsed.categoryIcon
+            : ""
+    const subject =
+      typeof parsed.subject === "string"
+        ? parsed.subject
+        : typeof parsed.object === "string"
+          ? parsed.object
+          : typeof parsed.topic === "string"
+            ? parsed.topic
+            : ""
+    const goal =
+      typeof parsed.goal === "string"
+        ? parsed.goal
+        : typeof parsed.action === "string"
+          ? parsed.action
+          : typeof parsed.outcome === "string"
+            ? parsed.outcome
+            : ""
+    if (!subject.trim()) return undefined
+    return formatSegmented(icon, subject, goal, maxLength, raw)
+  } catch {
+    return undefined
+  }
+}
+
+export function parseSegmentedTitleResponse(
+  raw: unknown,
+  maxLength: number = TITLE_MAX_LENGTH,
+  settings: { readonly allowKeep?: boolean } = {},
+): TitleParse {
+  if (typeof raw !== "string") return { kind: "empty" }
+  if (settings.allowKeep) {
+    const keepCheck = parseTitleResponse(raw, 200, { allowKeep: true })
+    if (keepCheck.kind === "keep") return { kind: "keep" }
+  }
+
+  const fromJson = segmentedFromJson(raw, maxLength)
+  if (fromJson) return { kind: "title", value: fromJson }
+
+  const parsed = parseTitleResponse(raw, Math.max(200, maxLength), { allowKeep: false })
+  if (parsed.kind !== "title") return parsed
+
+  const normalized = parsed.value.replace(/\s*[|｜]\s*/g, "｜").trim()
+  let parts = normalized
+    .split("｜")
+    .map((part) => part.trim())
+    .filter(Boolean)
+
+  if (parts.length >= 3) {
+    const first = parts[0] ?? ""
+    const leading = splitLeadingEmoji(first)
+    if (leading && !leading.rest) {
+      const formatted = formatSegmented(leading.icon, parts[1] ?? "", parts.slice(2).join(" "), maxLength, normalized)
+      if (formatted) return { kind: "title", value: formatted }
+    }
+  }
+
+  if (parts.length >= 2) {
+    const left = parts[0] ?? ""
+    const right = parts.slice(1).join(" ")
+    const leading = splitLeadingEmoji(left)
+    const formatted = leading
+      ? formatSegmented(leading.icon, leading.rest, right, maxLength, normalized)
+      : formatSegmented(fallbackIcon(normalized), left, right, maxLength, normalized)
+    return formatted ? { kind: "title", value: formatted } : { kind: "empty" }
+  }
+
+  parts = normalized.split(/\s*(?:：|——|—|\s-\s)\s*/).filter(Boolean)
+  if (parts.length >= 2) {
+    const leading = splitLeadingEmoji(parts[0] ?? "")
+    const formatted = leading
+      ? formatSegmented(leading.icon, leading.rest, parts.slice(1).join(" "), maxLength, normalized)
+      : formatSegmented(fallbackIcon(normalized), parts[0] ?? "", parts.slice(1).join(" "), maxLength, normalized)
+    return formatted ? { kind: "title", value: formatted } : { kind: "empty" }
+  }
+
+  const leading = splitLeadingEmoji(normalized)
+  const subject = leading ? leading.rest : normalized
+  const icon = leading ? leading.icon : fallbackIcon(normalized)
+  const formatted = formatSegmented(icon, subject, fallbackGoal(normalized), maxLength, normalized)
+  return formatted ? { kind: "title", value: formatted } : { kind: "empty" }
+}
+
+/**
+ * Extract a compact task phrase from a first user message for zero-cost local titles.
+ */
+export function cleanPromptText(text: string): string {
+  const firstLine =
+    normalizeMessageText(text)
+      .split("\n")
+      .map((line) => line.trim())
+      .find(Boolean) ?? ""
+  let value = firstLine
+  value = value.replace(
+    /^(?:子任务|任务|请|帮我|帮忙|麻烦(?:你)?|please|help\s+me(?:\s+to)?)\s*[:：,，-]?\s*/i,
+    "",
+  )
+  for (let i = 0; i < 2; i += 1) {
+    value = value
+      .replace(/[，,。.;；]\s*(?:只|仅|只需要|请只)(?:回复|回答|输出)[^。.!！\n]*[。.!！]?$/i, "")
+      .replace(/[，,]\s*(?:先?不要|别)(?:改|修改|动)[^。.!！\n]*[。.!！]?$/i, "")
+      .trim()
+  }
+  if (/^(?:只|仅|请只|只需要|只需)(?:回复|回答|输出)/i.test(value)) return ""
+  return value
+}
+
+export interface FormattedTitle {
+  readonly before: string
+  readonly title: string
+  readonly icon: string
+  readonly subject: string
+  readonly goal: string
+}
+
+export function splitSegmentedTitle(title: string): Omit<FormattedTitle, "before"> {
+  const trimmed = normalizeMessageText(title)
+  const bar = trimmed.indexOf("｜")
+  const left = bar >= 0 ? trimmed.slice(0, bar).trim() : trimmed
+  const goal = bar >= 0 ? trimmed.slice(bar + 1).trim() : ""
+  const leading = splitLeadingEmoji(left)
+  const subject = leading ? leading.rest : left
+  return {
+    title: trimmed,
+    icon: leading?.icon || "💬",
+    subject,
+    goal,
+  }
+}
+
+/**
+ * Zero-cost local formatting preview: no model call, no session write.
+ */
+export function formatTitlePreview(text: string, maxLength: number = TITLE_MAX_LENGTH): FormattedTitle | undefined {
+  const before = normalizeMessageText(text)
+  if (!before) return undefined
+  const parsed = parseSegmentedTitleResponse(before, maxLength)
+  if (parsed.kind !== "title") return undefined
+  return { before, ...splitSegmentedTitle(parsed.value) }
+}

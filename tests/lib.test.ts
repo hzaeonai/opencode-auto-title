@@ -1,0 +1,273 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import {
+  DEFAULT_OPTIONS,
+  TITLE_CATEGORIES,
+  TITLE_MAX_LENGTH,
+  buildCustomTitleUserPrompt,
+  buildNativeTitlePrompt,
+  cleanPromptText,
+  formatTitlePreview,
+  isUntitledTitle,
+  normalizeOptions,
+  parseSegmentedTitleResponse,
+  parseTitleResponse,
+  splitSegmentedTitle,
+  summarizeConversation,
+} from "../src/lib.ts"
+
+test("normalizeOptions defaults to local mode and normalizes custom model fields", () => {
+  assert.deepEqual(normalizeOptions(undefined), {
+    mode: "local",
+    enabled: true,
+    includeChildren: true,
+    autoUpdate: true,
+    custom: { url: "", apiKey: "", model: "", reasoningEffort: "off" },
+  })
+  assert.deepEqual(
+    normalizeOptions({
+      mode: "custom",
+      enabled: false,
+      includeChildren: false,
+      autoUpdate: false,
+      refresh: true,
+      refreshAfterUserTurns: 99,
+      model: "opencode-go/deepseek-v4.1-flash",
+      custom: {
+        url: "  https://api.openai.com/v1  ",
+        apiKey: "  sk-test  ",
+        model: "  gpt-5.4  ",
+        reasoningEffort: "high",
+      },
+    }),
+    {
+      mode: "custom",
+      enabled: false,
+      includeChildren: false,
+      autoUpdate: false,
+      custom: {
+        url: "https://api.openai.com/v1",
+        apiKey: "sk-test",
+        model: "gpt-5.4",
+        reasoningEffort: "high",
+      },
+    },
+  )
+  assert.deepEqual(normalizeOptions({ mode: "other", enabled: "no", autoUpdate: "no", custom: { reasoningEffort: "max" } }), {
+    mode: "local",
+    enabled: true,
+    includeChildren: true,
+    autoUpdate: true,
+    custom: { url: "", apiKey: "", model: "", reasoningEffort: "off" },
+  })
+})
+
+test("buildCustomTitleUserPrompt handles initial and update prompts without closing-tag injection", () => {
+  const initial = buildCustomTitleUserPrompt({ firstUserText: "Fix </message> parser" })
+  assert.match(initial, /<message>/)
+  assert.match(initial, /Reply with only the title in the required format/)
+  assert.equal(initial.includes("Fix </message> parser"), false)
+  assert.match(initial, /\[closing tag removed\]/)
+
+  const update = buildCustomTitleUserPrompt({
+    firstUserText: "Debug login",
+    currentTitle: "登录接口500鉴权排查",
+    recentText: "User: 现在讨论 Docker 部署",
+  })
+  assert.match(update, /Current title: 登录接口500鉴权排查/)
+  assert.match(update, /reply with exactly: KEEP/i)
+  assert.match(update, /<conversation>/)
+})
+
+test("buildNativeTitlePrompt is format-aware and stays compact", () => {
+  const prompt = buildNativeTitlePrompt()
+  assert.match(prompt, /<icon> <object>｜<goal>/)
+  assert.match(prompt, /U\+FF5C/)
+  assert.match(prompt, /💻 coding\/fix\/refactor/)
+  assert.match(prompt, /within 60 Unicode characters/)
+  assert.match(prompt, /🔍 登录接口 500｜鉴权中间件排查/)
+  assert.match(prompt, /Reply with ONLY the title/)
+  assert.equal(TITLE_MAX_LENGTH, 60)
+  assert.match(buildNativeTitlePrompt(24), /within 24 Unicode characters/)
+  // OpenCode 2.6.7's built-in title system prompt is about 1,800 characters.
+  assert.equal(prompt.length < 1_500, true)
+})
+
+test("title categories cover every prompt icon, label and example", () => {
+  const prompt = buildNativeTitlePrompt()
+  assert.deepEqual(
+    TITLE_CATEGORIES.map((category) => category.icon),
+    ["💻", "🏗️", "🔍", "🧪", "📝", "📊", "📚", "💬"],
+  )
+  for (const category of TITLE_CATEGORIES) {
+    assert.ok(prompt.includes(`${category.icon} ${category.topics}`))
+    assert.ok(category.label.length > 0)
+    assert.ok(category.example.startsWith(category.icon))
+    assert.match(category.example, /｜/)
+  }
+})
+
+test("isUntitledTitle recognizes empty and fallback titles only", () => {
+  assert.equal(isUntitledTitle(undefined), true)
+  assert.equal(isUntitledTitle(null), true)
+  assert.equal(isUntitledTitle(""), true)
+  assert.equal(isUntitledTitle("   "), true)
+  assert.equal(isUntitledTitle("New session - 2026-12-25T12:34:56.789Z"), true)
+  assert.equal(isUntitledTitle("Child session - 2026-12-25T12:34:56.789Z"), true)
+  assert.equal(isUntitledTitle("New session notes"), false)
+  assert.equal(isUntitledTitle("Child session planning"), false)
+  assert.equal(isUntitledTitle("修复登录接口 500"), false)
+})
+
+test("summarizeConversation separates the original request from recent context", () => {
+  const messages = [
+    { type: "user", text: "  Why is app.js failing?  " },
+    {
+      type: "assistant",
+      content: [
+        { type: "reasoning", text: "hidden chain of thought" },
+        { type: "tool", text: "not transcript text" },
+        { type: "text", text: "The handler throws on missing config." },
+      ],
+    },
+    { type: "synthetic", text: "ignore synthetic" },
+    { type: "user", text: "Add a fallback and a test." },
+    { type: "assistant", content: [{ type: "text", text: "Added the fallback." }] },
+  ]
+
+  const summary = summarizeConversation(messages)
+  assert.equal(summary.userCount, 2)
+  assert.equal(summary.firstUserText, "Why is app.js failing?")
+  assert.equal(
+    summary.recentText,
+    "Assistant: The handler throws on missing config.\n\nUser: Add a fallback and a test.\n\nAssistant: Added the fallback.",
+  )
+  assert.equal(summary.hasText, true)
+  assert.equal(summary.recentText.includes("hidden chain of thought"), false)
+})
+
+test("summarizeConversation keeps the newest context within the character budget", () => {
+  const long = "x".repeat(100)
+  const messages = [
+    { type: "user", text: "original request" },
+    { type: "assistant", content: [{ type: "text", text: "old assistant response " + long }] },
+    { type: "user", text: "newest user request" },
+  ]
+  const summary = summarizeConversation(messages, { maxRecentChars: 60, maxMessageChars: 200 })
+  assert.equal(summary.userCount, 2)
+  assert.equal(summary.firstUserText, "original request")
+  assert.equal(summary.recentText, "User: newest user request")
+  assert.equal(summary.recentText.includes("old assistant response"), false)
+
+  const clipped = summarizeConversation(messages, { maxRecentChars: 18, maxMessageChars: 200 })
+  assert.equal(Array.from(clipped.recentText).length <= 18, true)
+  assert.equal(clipped.recentText.startsWith("…"), true)
+  assert.equal(clipped.recentText.endsWith("request"), true)
+})
+
+test("summarizeConversation tolerates attachment-only and non-array input", () => {
+  assert.deepEqual(summarizeConversation(undefined), {
+    userCount: 0,
+    firstUserText: "",
+    recentText: "",
+    hasText: false,
+  })
+
+  const summary = summarizeConversation([
+    { type: "user", text: "" },
+    { type: "assistant", content: [{ type: "text", text: "Here is the screenshot analysis." }] },
+  ])
+  assert.equal(summary.userCount, 1)
+  assert.equal(summary.firstUserText, "")
+  assert.equal(summary.recentText, "Assistant: Here is the screenshot analysis.")
+  assert.equal(summary.hasText, true)
+})
+
+test("parseTitleResponse cleans common model output formats", () => {
+  const cases: Array<[string, string | undefined]> = [
+    ['"Login API 500 error"', "Login API 500 error"],
+    ["Title: Fix login flow", "Fix login flow"],
+    ["标题：修复登录流程。", "修复登录流程"],
+    ["**Credential refresh tokens**", "Credential refresh tokens"],
+    ["`app.js failure`", "app.js failure"],
+    ["```text\nCache layer vs v1\n```", "Cache layer vs v1"],
+    ["<title>Docker deploy notes</title>", "Docker deploy notes"],
+    ["First line title\nSecond line explanation", "First line title"],
+    ["Issue #412 setup", "Issue #412 setup"],
+    ["", undefined],
+    ["   \n ", undefined],
+    ["...", undefined],
+  ]
+
+  for (const [input, expected] of cases) {
+    const parsed = parseTitleResponse(input, 60)
+    if (expected === undefined) assert.equal(parsed.kind, "empty", JSON.stringify(input))
+    else assert.deepEqual(parsed, { kind: "title", value: expected }, JSON.stringify(input))
+  }
+})
+
+test("parseSegmentedTitleResponse normalizes icon + object｜goal titles", () => {
+  const cases: Array<[string, string]> = [
+    ["🔍 登录接口 500｜鉴权中间件排查", "🔍 登录接口 500｜鉴权中间件排查"],
+    ["💻 插件开发 | 可视化配置", "💻 插件开发｜可视化配置"],
+    ['{"icon":"💻","subject":"登录接口","goal":"修复 500 错误"}', "💻 登录接口｜修复 500 错误"],
+    ["🔍｜登录接口｜鉴权排查", "🔍 登录接口｜鉴权排查"],
+    ["🔍 登录接口排查：鉴权中间件", "🔍 登录接口排查｜鉴权中间件"],
+    ["登录接口 500 排查", "🔍 登录接口 500 排查｜要点梳理"],
+    ["fix websocket reconnect", "💻 fix websocket reconnect｜Key points"],
+  ]
+  for (const [input, expected] of cases) {
+    assert.deepEqual(parseSegmentedTitleResponse(input, 60), { kind: "title", value: expected }, input)
+  }
+  assert.deepEqual(parseSegmentedTitleResponse("KEEP", 60, { allowKeep: true }), { kind: "keep" })
+  assert.deepEqual(parseSegmentedTitleResponse("KEEP", 60), { kind: "empty" })
+})
+
+test("parseSegmentedTitleResponse enforces total length and preserves structure", () => {
+  const parsed = parseSegmentedTitleResponse(
+    "💻 很长的对象名称测试｜这是一个非常长的目标描述用来测试截断行为",
+    24,
+  )
+  assert.equal(parsed.kind, "title")
+  if (parsed.kind === "title") {
+    assert.equal(Array.from(parsed.value).length <= 24, true)
+    assert.match(parsed.value, /^💻 .+｜/)
+  }
+
+  const plain = parseSegmentedTitleResponse("排查登录接口500错误", 12)
+  assert.equal(plain.kind, "title")
+  if (plain.kind === "title") assert.equal(Array.from(plain.value).length <= 12, true)
+})
+
+test("cleanPromptText strips instruction noise for local titles", () => {
+  assert.equal(cleanPromptText("帮我排查登录接口 500 错误，重点看鉴权中间件，只回复收到，不要改代码"), "排查登录接口 500 错误，重点看鉴权中间件")
+  assert.equal(cleanPromptText("整理 Docker 发布检查清单，只回复完成"), "整理 Docker 发布检查清单")
+  assert.equal(cleanPromptText("子任务：补充发布说明\n更多内容"), "补充发布说明")
+  assert.equal(cleanPromptText("只回复：ok"), "")
+  assert.equal(cleanPromptText("   "), "")
+})
+
+test("formatTitlePreview is local and returns structured segments", () => {
+  assert.deepEqual(formatTitlePreview("登录接口 500｜鉴权中间件排查"), {
+    before: "登录接口 500｜鉴权中间件排查",
+    title: "🔍 登录接口 500｜鉴权中间件排查",
+    icon: "🔍",
+    subject: "登录接口 500",
+    goal: "鉴权中间件排查",
+  })
+  assert.deepEqual(formatTitlePreview("💻 插件开发 | 可视化配置"), {
+    before: "💻 插件开发 | 可视化配置",
+    title: "💻 插件开发｜可视化配置",
+    icon: "💻",
+    subject: "插件开发",
+    goal: "可视化配置",
+  })
+  assert.equal(formatTitlePreview("   "), undefined)
+  assert.deepEqual(splitSegmentedTitle("📊 本月进展｜汇报材料"), {
+    title: "📊 本月进展｜汇报材料",
+    icon: "📊",
+    subject: "本月进展",
+    goal: "汇报材料",
+  })
+})
