@@ -114,16 +114,20 @@ function normalizeOptions(value: Options | undefined): Options {
   }
 }
 
+function padTime(value: number): string {
+  return String(value).padStart(2, "0")
+}
+
 function formatTime(timestamp: number): string {
   if (!timestamp) return ""
   try {
-    return new Date(timestamp).toLocaleString(undefined, {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    })
+    const date = new Date(timestamp)
+    if (Number.isNaN(date.getTime())) return ""
+    const offset = -date.getTimezoneOffset()
+    const sign = offset >= 0 ? "+" : "-"
+    const absolute = Math.abs(offset)
+    const zone = `UTC${sign}${padTime(Math.floor(absolute / 60))}:${padTime(absolute % 60)}`
+    return `${date.getFullYear()}-${padTime(date.getMonth() + 1)}-${padTime(date.getDate())} ${padTime(date.getHours())}:${padTime(date.getMinutes())}:${padTime(date.getSeconds())} ${zone}`
   } catch {
     return ""
   }
@@ -796,7 +800,7 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "open-settings",
-    title: "自动标题：打开设置",
+    title: "会话自动命名：打开设置",
     description: "设置自动命名方式与自定义模型",
     keywords: "auto title 自动命名 会话标题 图标 预览 自定义模型",
     slash: { name: "auto-title" },
@@ -805,7 +809,7 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddSettingsPage({
     id: SETTINGS_PAGE_ID,
-    title: "自动标题",
+    title: "会话自动命名",
     description: "自动重命名新会话，统一标题格式。",
     icon: "speech-bubble",
     render: (view) => {

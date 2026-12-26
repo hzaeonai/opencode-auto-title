@@ -11,7 +11,7 @@
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-eab308?style=flat-square" alt="许可证 · MIT"></a>
   <img src="https://img.shields.io/badge/OpenCode-V2.6.7-3776ab?style=flat-square" alt="OpenCode V2.6.7">
-  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.0-16a34a?style=flat-square" alt="版本 · 0.7.0">
+  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.1-16a34a?style=flat-square" alt="版本 · 0.7.1">
 </p>
 
 </div>
@@ -69,7 +69,7 @@
 请把当前仓库安装为 OpenCode V2 插件并启用：
 1. 复制到 ~/.config/opencode/plugins/opencode-auto-title（排除 node_modules、tests、.git），保留 package.json、src/、gui/；无需修改 opencode.json。
 2. 提醒我到 设置 → 扩展 → 插件 启用「自动标题」并允许 server-rpc。
-3. 打开 设置 → 自动标题，或在输入框运行 /auto-title。
+3. 打开 设置 → 会话自动命名，或在输入框运行 /auto-title。
 ```
 
 ### 手动安装
@@ -83,7 +83,7 @@ rsync -a --delete --exclude node_modules --exclude tests --exclude .git ./ "$DES
 ```
 
 2. 桌面端打开 **设置 → 扩展 → 插件**，找到「自动标题」并启用或点「重新加载」。首次启用会按文件 SHA-256 请求信任，唯一能力是 `server-rpc`；修改插件文件后需重新确认。
-3. 打开 **设置 → 自动标题**，或在输入框运行 `/auto-title`；终端 TUI 同样输入 `/auto-title`。
+3. 打开 **设置 → 会话自动命名**，或在输入框运行 `/auto-title`；终端 TUI 同样输入 `/auto-title`。
 
 ### 第一次验证
 
@@ -105,7 +105,7 @@ rsync -a --delete --exclude node_modules --exclude tests --exclude .git ./ "$DES
 - 自定义大模型模式：OpenAI 兼容 URL / API Key / 模型 ID / 推理强度，不依赖当前会话或 OpenCode 模型配置。
 - 标题统一为「图标 对象｜目标」；缺图标、半角 \|、JSON 或旧式纯标题由本地解析器补齐并限长 60 字符。
 - 任务结束自动更新：自定义模式下每个新任务完成调用 1 次评估，返回 KEEP 保持或更新；手动保护标题不覆盖。
-- 桌面与终端统一：桌面原生设置页（设置 → 自动标题）与 TUI /auto-title 菜单共用存储、RPC 和规则。
+- 桌面与终端统一：桌面原生设置页（设置 → 会话自动命名）与 TUI /auto-title 菜单共用存储、RPC 和规则。
 - 最近决策：桌面设置页可展开「最近决策」，查看最近 20 次已改/未改、前后标题、触发原因与时间。
 
 ## 常用命令
