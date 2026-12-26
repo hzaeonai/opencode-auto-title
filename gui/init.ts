@@ -1,5 +1,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
+import { canResyncKey, shouldSyncAfterRead, shouldUploadKeychainSecret } from "./key-sync"
+import { utf8ByteLength } from "./utf8"
 
 const RPC_ID = "opencode-auto-title"
 const SETTINGS_PAGE_ID = "auto-title"
@@ -270,6 +272,12 @@ export default plugin.defineWindow((ctx) => {
         changed.Fire()
         return
       }
+      // The same cached key was already applied by reconnect/on-demand sync or a previous read.
+      // Reading settings must not blindly resend credentials on every refresh.
+      if (!shouldUploadKeychainSecret(keychainKeySet, cachedApiKey, key)) {
+        changed.Fire()
+        return
+      }
       cachedApiKey = key
       apiKeyRevision += 1
       const res = await rpc<{ apiKeySet: boolean }>("setApiKey", { apiKey: key })
@@ -292,21 +300,33 @@ export default plugin.defineWindow((ctx) => {
   }
 
   // OpenCode hot reload can replace the server VM while this GUI VM stays alive. Its memory-only
-  // key is then empty; re-sync the keychain value already read into this closure once per second.
-  const resyncKey = async () => {
+  // key is then empty; replay the cached keychain value only on reconnect or an on-demand read.
+  let resyncInFlight: { key: string; revision: number; promise: Promise<void> } | undefined
+  const resyncKey = (): Promise<void> => {
     const key = cachedApiKey
-    if (!key || !keychainKeySet || !Server.IsLive()) return
+    if (!canResyncKey(keychainKeySet, key, Server.IsLive())) return Promise.resolve()
     const revision = apiKeyRevision
-    try {
-      const res = await rpc<{ apiKeySet: boolean }>("setApiKey", { apiKey: key })
-      if (revision !== apiKeyRevision || cachedApiKey !== key) return
-      if (res.ok && res.json?.apiKeySet && !apiKeySet) {
-        apiKeySet = true
-        changed.Fire()
-      }
-    } catch {
-      // The next heartbeat retries after the server reconnects.
+    if (resyncInFlight && resyncInFlight.key === key && resyncInFlight.revision === revision) {
+      return resyncInFlight.promise
     }
+    // Reconnect and an on-demand read may race; coalesce the same key/revision to one RPC.
+    const entry = { key, revision, promise: Promise.resolve() }
+    resyncInFlight = entry
+    entry.promise = (async () => {
+      try {
+        const res = await rpc<{ apiKeySet: boolean }>("setApiKey", { apiKey: key })
+        if (revision !== apiKeyRevision || cachedApiKey !== key) return
+        if (res.ok && res.json?.apiKeySet && !apiKeySet) {
+          apiKeySet = true
+          changed.Fire()
+        }
+      } catch {
+        // The next reconnect or on-demand read retries; there is no background heartbeat.
+      } finally {
+        if (resyncInFlight === entry) resyncInFlight = undefined
+      }
+    })()
+    return entry.promise
   }
 
   const loadDecisions = async (page: number = decisionPage) => {
@@ -412,8 +432,11 @@ export default plugin.defineWindow((ctx) => {
         throw new Error(res.error ?? `RPC 请求失败（HTTP ${res.status}）`)
       }
       saved = res.json.saved === true
-      apiKeySet = res.json.apiKeySet === true
+      const serverKeySet = res.json.apiKeySet === true
+      apiKeySet = serverKeySet
       applyOptions(res.json.options)
+      // On-demand: a hot-reloaded server reports no key while this GUI still holds the keychain cache.
+      if (shouldSyncAfterRead(serverKeySet, keychainKeySet, cachedApiKey)) await resyncKey()
       await syncKeychainKey()
       status = "ready"
       changed.Fire()
@@ -451,7 +474,7 @@ export default plugin.defineWindow((ctx) => {
         changed.Fire()
         return
       }
-      if (typedKey.length > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(typedKey)) {
+      if (utf8ByteLength(typedKey) > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(typedKey)) {
         actionError = "API Key 格式无效。"
         Toast.Error("无法保存 API Key", actionError)
         changed.Fire()
@@ -1170,16 +1193,11 @@ export default plugin.defineWindow((ctx) => {
       changed.Fire()
       return
     }
-    // Re-sync immediately after a reconnect instead of waiting for the next heartbeat tick.
+    // Reconnect is the primary recovery trigger: restore the memory-only server key immediately.
     void resyncKey()
     if (status === "error") void loadConfig()
     else if (status === "ready") void loadDecisions()
   })
-
-  const keyHeartbeat = setInterval(() => {
-    void resyncKey()
-  }, 1000)
-  ctx.Disposing.Connect(() => clearInterval(keyHeartbeat))
 
   task.spawn(async () => {
     await loadConfig()

@@ -31,10 +31,12 @@ function createHarness(input: {
   events?: Array<Record<string, unknown>>
   stored?: Record<string, unknown>
   fetchedTitles?: string[]
+  hookFailures?: string[]
 }) {
   const storage = new Map<string, unknown>(Object.entries(input.stored ?? {}).map(([key, value]) => [key, clone(value)]))
   const sessions = new Map(input.sessions.map((session) => [session.id, session]))
   const hooks = new Map<string, (event: any) => unknown>()
+  const rpcHandlers = new Map<string, (input: any) => unknown>()
   const updateCalls: Array<{ sessionID: string; title: string }> = []
   const requestBodies: Array<Record<string, unknown>> = []
   let eventIndex = 0
@@ -75,6 +77,7 @@ function createHarness(input: {
         updateCalls.push({ sessionID, title })
       },
       hook: async (name: string, callback: (event: any) => unknown) => {
+        if (input.hookFailures?.includes(name)) throw new Error(`host rejected ${name}`)
         hooks.set(name, callback)
         return { dispose: async () => {} }
       },
@@ -95,7 +98,10 @@ function createHarness(input: {
       },
     },
     rpc: {
-      register: async () => ({ dispose: async () => {} }),
+      register: async (_definition: unknown, handlers: Record<string, (input: any) => unknown>) => {
+        for (const [name, handler] of Object.entries(handlers)) rpcHandlers.set(name, handler)
+        return { dispose: async () => {} }
+      },
     },
   }
 
@@ -119,6 +125,7 @@ function createHarness(input: {
     storage,
     sessions,
     hooks,
+    rpcHandlers,
     updateCalls,
     requestBodies,
     get fetchCalls() {
@@ -220,6 +227,74 @@ test("a human rename after a dispatcher preset title stays protected from idle u
     assert.equal(harness.sessions.get(sessionID)?.title, "我的手动标题")
     if (typeof dispose === "function") await dispose()
   } finally {
+    harness.restore()
+  }
+})
+
+test("experimental.idle hook rejection is logged but never blocks the title hook or RPC startup", async () => {
+  const harness = createHarness({ sessions: [], hookFailures: ["experimental.idle"] })
+  const logged: string[] = []
+  const originalError = console.error
+  console.error = (...parts: unknown[]) => {
+    logged.push(parts.map(String).join(" "))
+  }
+  let dispose: (() => Promise<void>) | undefined
+  try {
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
+  } finally {
+    console.error = originalError
+  }
+  try {
+    assert.equal(typeof dispose, "function")
+    // The main title hook was registered before the experimental one and survived.
+    assert.equal(typeof harness.hooks.get("title"), "function")
+    assert.equal(harness.hooks.has("experimental.idle"), false)
+    // RPC registration happens after the experimental hook and still completed.
+    assert.equal(typeof harness.rpcHandlers.get("getConfig"), "function")
+    assert.equal(typeof harness.rpcHandlers.get("setApiKey"), "function")
+    const config = (await harness.rpcHandlers.get("getConfig")!({})) as { options: { mode: string }; saved: boolean }
+    assert.equal(config.options.mode, "custom")
+    assert.equal(config.saved, false)
+    assert.ok(
+      logged.some((line) => line.includes("experimental.idle") && line.includes("host rejected experimental.idle")),
+      `expected an error log, got: ${JSON.stringify(logged)}`,
+    )
+  } finally {
+    if (dispose) await dispose()
+    harness.restore()
+  }
+})
+
+test("auto-title server setApiKey enforces 2560 UTF-8 bytes with Buffer.byteLength", async () => {
+  const harness = createHarness({ sessions: [] })
+  const originalEnvKey = process.env.OPENCODE_AUTO_TITLE_API_KEY
+  delete process.env.OPENCODE_AUTO_TITLE_API_KEY
+  let dispose: (() => Promise<void>) | undefined
+  try {
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
+    const setApiKey = harness.rpcHandlers.get("setApiKey")!
+    // ASCII boundary.
+    assert.deepEqual(await setApiKey({ apiKey: "a".repeat(2560) }), { apiKeySet: true })
+    await assert.rejects(async () => setApiKey({ apiKey: "a".repeat(2561) }), /API Key 格式无效/)
+    // Three-byte BMP: .length 853/854 is far below 2560, but byte counts are 2559/2562.
+    assert.equal("密".repeat(853).length, 853)
+    assert.deepEqual(await setApiKey({ apiKey: "密".repeat(853) }), { apiKeySet: true })
+    await assert.rejects(async () => setApiKey({ apiKey: "密".repeat(854) }), /API Key 格式无效/)
+    // Four-byte emoji: .length 1280/1282, byte counts 2560/2564.
+    assert.equal("😀".repeat(640).length, 1280)
+    assert.deepEqual(await setApiKey({ apiKey: "😀".repeat(640) }), { apiKeySet: true })
+    await assert.rejects(async () => setApiKey({ apiKey: "😀".repeat(641) }), /API Key 格式无效/)
+    await assert.rejects(async () => setApiKey({ apiKey: "a".repeat(2559) + "é" }), /API Key 格式无效/)
+    // Rejected values must not replace the previously accepted runtime key.
+    const config = (await harness.rpcHandlers.get("getConfig")!({})) as { apiKeySet: boolean }
+    assert.equal(config.apiKeySet, true)
+    await setApiKey({ apiKey: "" })
+    const cleared = (await harness.rpcHandlers.get("getConfig")!({})) as { apiKeySet: boolean }
+    assert.equal(cleared.apiKeySet, false)
+  } finally {
+    if (originalEnvKey === undefined) delete process.env.OPENCODE_AUTO_TITLE_API_KEY
+    else process.env.OPENCODE_AUTO_TITLE_API_KEY = originalEnvKey
+    if (dispose) await dispose()
     harness.restore()
   }
 })

@@ -305,6 +305,22 @@ test("API keys are only allowed over HTTPS or loopback HTTP", () => {
   assert.equal(apiKeyAllowedForUrl("not a url"), false)
 })
 
+test("loopback HTTP requires a strict 127.0.0.0/8 dotted quad, never a 127. prefix hostname", () => {
+  // Public/misconfigured lookalikes must never receive Authorization: Bearer <key> in plaintext.
+  assert.equal(apiKeyAllowedForUrl("http://127.evil.com/v1"), false)
+  assert.equal(apiKeyAllowedForUrl("http://127.0.0.1.nip.io/v1"), false)
+  assert.equal(apiKeyAllowedForUrl("http://127.999.0.1/v1"), false)
+  assert.equal(apiKeyAllowedForUrl("http://127.0.0.256/v1"), false)
+  assert.equal(apiKeyAllowedForUrl("http://127.0.0.1.evil.example/v1"), false)
+  // Genuine loopback, *.localhost and HTTPS stay allowed.
+  assert.equal(apiKeyAllowedForUrl("http://127.0.0.1:8080/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://127.0.1.1/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://127.255.255.254/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://[::1]:8080/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://sub.localhost/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("https://api.example.com/v1"), true)
+})
+
 test("title decisions restore only valid records and keep newest history capped", () => {
   const valid: TitleDecision = {
     id: "d1",

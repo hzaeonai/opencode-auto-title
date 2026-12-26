@@ -43,10 +43,10 @@ usage_example = '''
 
 - OpenCode 会话标题是单个字符串，图标用 emoji、分段用全角 `｜`；受宿主限制无法渲染独立矢量图标组件。
 - 本地模式零新增模型调用，因此不做语义级自动话题更新；需要自动更新时切到自定义模式（任务结束评估）或手动重新命名。
-- 自定义模型仅支持 OpenAI 兼容 `/chat/completions`；费用由自定义模型服务计费。桌面端把 API Key 存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），不写入插件存储或日志；服务端只在内存中持有。系统钥匙串不可用或纯 TUI 时，可通过环境变量 `OPENCODE_AUTO_TITLE_API_KEY` 提供。带 Key 的请求远端仅允许 HTTPS，HTTP 仅允许本机回环地址，并拒绝重定向。
+- 自定义模型仅支持 OpenAI 兼容 `/chat/completions`；费用由自定义模型服务计费。桌面端把 API Key 存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），不写入插件存储或日志；服务端只在内存中持有。OpenCode 热重载服务端而桌面端仍在运行时，桌面端只在 `Server.Connected` 重连上线，或读取配置发现服务端缺 Key 且 GUI 仍缓存钥匙串 Key 时按需同步一次（不再每秒轮询盲发）；若后台请求在同步前已因缺少 Key 收到 401，会短暂等待 Key 恢复后重试一次，减少热重载造成的误失败。API Key 上限为 2560 UTF-8 字节（服务端 `Buffer.byteLength`、GUI 纯 JS 计字节）。系统钥匙串不可用或纯 TUI 时，可通过环境变量 `OPENCODE_AUTO_TITLE_API_KEY` 提供。带 Key 的请求远端仅允许 HTTPS，HTTP 仅允许本机回环地址，并拒绝重定向。
 - 外部调度器（如 Antigravity 的 OpenCode runner）创建会话时预置的任务名记为临时标题而非人工改名；自定义模式任务结束时同样评估更新。之后人工改过的标题仍受保护，不会自动覆盖。
 - 模型消耗统计只统计插件发起的自定义模型请求，不包含本地零调用复用或 OpenCode 自身其它调用；自定义响应有 `usage` 时记录实际 token，否则标注估算；只保存每日聚合数字，不保存草稿、密钥或逐条请求内容。
-- 已在 OpenCode 2.6.7 上验证服务端、TUI 与 GUI 类型检查及 24 项单元测试；GUI 与 hook 属 OpenCode V2 实验接口，升级后需复验。
+- 已在 OpenCode 2.6.7 上验证服务端、TUI 与 GUI 类型检查及 32 项单元测试；GUI 与 hook 属 OpenCode V2 实验接口，升级后需复验。
 '''
 
 quick_start = '''

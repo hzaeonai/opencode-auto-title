@@ -1,9 +1,10 @@
 {
   "name": "opencode-auto-title",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "Automatic conversation titles for OpenCode V2 with native UI, keychain-backed custom endpoint auth and local model usage statistics.",
   "private": true,
   "type": "module",
+  "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.ts",
@@ -13,7 +14,8 @@
   "files": [
     "src",
     "gui",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p gui/tsconfig.json",

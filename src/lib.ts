@@ -553,7 +553,10 @@ export function splitSegmentedTitle(title: string): Omit<FormattedTitle, "before
   }
 }
 
+/** Official Secrets limit: 2560 UTF-8 bytes, not UTF-16 code units. */
 export const API_KEY_MAX_LENGTH = 2560
+/** Strict dotted-quad IPv4 loopback: every octet must be 0-255. */
+const LOOPBACK_IPV4 = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
 
 /** Never send a configured API key over plaintext HTTP to a non-loopback host. */
 export function apiKeyAllowedForUrl(rawUrl: string): boolean {
@@ -566,7 +569,13 @@ export function apiKeyAllowedForUrl(rawUrl: string): boolean {
   if (url.protocol === "https:") return true
   if (url.protocol !== "http:") return false
   const host = url.hostname.toLowerCase()
-  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "[::1]" || host.startsWith("127.")
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "::1" ||
+    host === "[::1]" ||
+    LOOPBACK_IPV4.test(host)
+  )
 }
 
 /**

@@ -250,7 +250,7 @@ export default Plugin.define({
       try {
         const nextKey = apiKey.trim()
         if (nextKey) {
-          if (nextKey.length > 2560 || /[\r\n\x00]/.test(nextKey)) {
+          if (Buffer.byteLength(nextKey, "utf8") > 2560 || /[\r\n\x00]/.test(nextKey)) {
             context.ui.toast.show({ title: "API Key 格式无效", message: "未保存。", variant: "warning" })
             return
           }

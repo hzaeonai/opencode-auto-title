@@ -592,7 +592,7 @@ export default Plugin.define({
           response = await requestCustomTitle(custom, sentKey, userPrompt)
         } catch (error) {
           const status = (error as { status?: unknown })?.status
-          // A server VM hot reload clears its memory-only key before the GUI heartbeat resyncs it.
+          // A server VM hot reload clears its memory-only key; the GUI resyncs it on reconnect or on demand.
           if (sentKey || status !== 401) throw error
           const recoveredKey = await waitForActiveApiKey(1800)
           if (!recoveredKey) throw error
@@ -809,7 +809,7 @@ export default Plugin.define({
       },
       setApiKey: async (input: any) => {
         const raw = typeof input?.apiKey === "string" ? input.apiKey.trim() : ""
-        if (raw && (raw.length > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(raw))) {
+        if (raw && (Buffer.byteLength(raw, "utf8") > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(raw))) {
           throw new Error("API Key 格式无效")
         }
         runtimeApiKey = raw
@@ -1127,14 +1127,19 @@ export default Plugin.define({
     )
 
     // Zero-cost local fallback: child sessions (where native title never runs) and missing titles.
-    registrations.push(
-      await ctx.session.hook("experimental.idle", (event) => {
-        if (disposedRef.value) return
-        void handleIdle(String(event.sessionID)).catch((error) =>
-          log("local idle naming failed", errorMessage(error)),
-        )
-      }),
-    )
+    // This hook is experimental; a host that rejects it must not prevent the title hook or RPC from loading.
+    try {
+      registrations.push(
+        await ctx.session.hook("experimental.idle", (event) => {
+          if (disposedRef.value) return
+          void handleIdle(String(event.sessionID)).catch((error) =>
+            log("local idle naming failed", errorMessage(error)),
+          )
+        }),
+      )
+    } catch (error) {
+      logError("experimental.idle hook registration failed; continuing without local idle fallback:", errorMessage(error))
+    }
 
     const controller = new AbortController()
     void (async () => {

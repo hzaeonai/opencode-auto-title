@@ -40,6 +40,29 @@ test("auto-title usage ranges aggregate local calendar days and lifetime totals"
   assert.equal(summarizeUsage(store, "today", day(2026, 11, 27)).requests, 0)
 })
 
+test("auto-title future-dated buckets from clock rollback never leak into bounded ranges", () => {
+  let store = emptyUsageStore()
+  store = recordUsage(store, { at: day(2026, 11, 25), ok: true, usage: { inputTokens: 10, outputTokens: 5, estimated: false } })
+  store = recordUsage(store, { at: day(2026, 11, 26, 12), ok: true, usage: { inputTokens: 20, outputTokens: 4, estimated: false } })
+  store = recordUsage(store, { at: day(2026, 11, 27), ok: true, usage: { inputTokens: 100, outputTokens: 50, estimated: false } })
+  store = recordUsage(store, { at: day(2026, 12, 20), ok: true, usage: { inputTokens: 200, outputTokens: 100, estimated: false } })
+  const now = day(2026, 11, 26, 23)
+
+  const today = summarizeUsage(store, "today", now)
+  assert.equal(today.requests, 1)
+  assert.equal(today.totalTokens, 24)
+  const week = summarizeUsage(store, "last7", now)
+  assert.equal(week.requests, 2)
+  assert.equal(week.totalTokens, 39)
+  const month = summarizeUsage(store, "last30", now)
+  assert.equal(month.requests, 2)
+  assert.equal(month.totalTokens, 39)
+  // Lifetime totals remain the explicit all-time view.
+  const all = summarizeUsage(store, "all", now)
+  assert.equal(all.requests, 4)
+  assert.equal(all.totalTokens, 489)
+})
+
 test("auto-title usage normalization is lenient and keeps valid local-day keys only", () => {
   const parsed = normalizeUsageStore({
     version: 99,
