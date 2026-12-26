@@ -32,18 +32,22 @@ const EFFORT_OPTIONS: ReadonlyArray<{ value: ReasoningEffort; label: string }> =
 ]
 
 const ICON_CATEGORIES = [
-  "💻 编码 / 修复 / 重构",
-  "🏗️ 架构 / 设计 / 规划",
-  "🔍 调研 / 排查 / 诊断",
-  "🧪 实验 / 测试 / 验证",
-  "📝 文档 / 写作 / 整理",
-  "📊 报告 / 分析 / 总结",
-  "📚 学习 / 教程",
-  "💬 日常 / 其他",
+  { id: "code", icon: "💻", label: "编码 / 修复 / 重构", example: "💻 WebSocket 重连｜Bug 修复" },
+  { id: "architecture", icon: "🏗️", label: "架构 / 设计 / 规划", example: "🏗️ 多租户权限｜模型设计" },
+  { id: "research", icon: "🔍", label: "调研 / 排查 / 诊断", example: "🔍 登录接口 500｜鉴权中间件排查" },
+  { id: "experiment", icon: "🧪", label: "实验 / 测试 / 验证", example: "🧪 重试策略｜实验验证" },
+  { id: "docs", icon: "📝", label: "文档 / 写作 / 整理", example: "📝 安装说明｜文档整理" },
+  { id: "report", icon: "📊", label: "报告 / 分析 / 总结", example: "📊 本月进展｜汇报材料" },
+  { id: "learning", icon: "📚", label: "学习 / 教程", example: "📚 TypeScript 泛型｜学习笔记" },
+  { id: "everyday", icon: "💬", label: "日常 / 其他", example: "💬 日常对话｜简短寒暄" },
 ] as const
+
+type SettingsTab = "settings" | "preview" | "sessions" | "rules"
 
 const MODE_TRIGGER_KEY = "auto-title-mode-trigger"
 const EFFORT_TRIGGER_KEY = "auto-title-effort-trigger"
+const SESSION_PAGE_SIZE = 4
+const SESSION_FETCH_LIMIT = 50
 
 interface CustomConfig {
   url: string
@@ -157,6 +161,8 @@ export default plugin.defineWindow((ctx) => {
   let sessionsLoading = false
   let sessionsError = ""
   let sessionBusy = ""
+  let sessionPage = 0
+  let activeTab: SettingsTab = "settings"
 
   let preview: PreviewPayload | undefined
   let previewLoading = false
@@ -218,11 +224,12 @@ export default plugin.defineWindow((ctx) => {
     sessionsError = ""
     changed.Fire()
     try {
-      const res = await rpc<{ sessions: SessionRow[] }>("listSessions", { limit: 10 })
+      const res = await rpc<{ sessions: SessionRow[] }>("listSessions", { limit: SESSION_FETCH_LIMIT })
       if (!res.ok || !res.json) {
         sessionsError = res.error ?? `请求失败（HTTP ${res.status}）`
       } else {
         sessions = Array.isArray(res.json.sessions) ? res.json.sessions : []
+        sessionPage = Math.min(sessionPage, Math.max(0, Math.ceil(sessions.length / SESSION_PAGE_SIZE) - 1))
         sessionsError = ""
       }
     } catch (error) {
@@ -505,7 +512,7 @@ export default plugin.defineWindow((ctx) => {
       ui.settingsRow({
         id: "preview-after",
         title: result.title,
-        description: `变化后 · ${source} · 图标 ${result.icon || "—"} · 对象 ${result.subject || "—"} · 目标 ${result.goal || "—"}`,
+        description: `变化后 · ${source}`,
       }),
     ]
   }
@@ -549,6 +556,12 @@ export default plugin.defineWindow((ctx) => {
     const busy = !live || saving || resetting
     const previewRows = preview ? renderPreviewRows(preview) : []
     const sessionRows: UiNode[] = []
+    const sessionCount = sessionsError ? 0 : sessions.length
+    const totalPages = Math.max(1, Math.ceil(sessionCount / SESSION_PAGE_SIZE))
+    const page = Math.min(sessionPage, totalPages - 1)
+    const pageStart = page * SESSION_PAGE_SIZE
+    const pageEnd = Math.min(pageStart + SESSION_PAGE_SIZE, sessionCount)
+    const pagingBusy = !live || sessionsLoading || Boolean(sessionBusy)
 
     if (sessionsError) {
       sessionRows.push(
@@ -558,7 +571,7 @@ export default plugin.defineWindow((ctx) => {
           description: sessionsError,
         }),
       )
-    } else if (sessions.length === 0) {
+    } else if (sessionCount === 0) {
       sessionRows.push(
         ui.settingsRow({
           id: "session-empty",
@@ -567,7 +580,7 @@ export default plugin.defineWindow((ctx) => {
         }),
       )
     } else {
-      for (const row of sessions) {
+      for (const row of sessions.slice(pageStart, pageEnd)) {
         const meta = [statusLabel(row.status)]
         if (row.parentID) meta.push("子会话")
         const when = formatTime(row.updatedAt)
@@ -591,53 +604,70 @@ export default plugin.defineWindow((ctx) => {
         )
       }
     }
+    const paged = sessionCount > SESSION_PAGE_SIZE
     sessionRows.push(
       ui.settingsRow(
         {
-          id: "session-refresh",
-          title: "刷新列表",
-          description: "读取当前工作区最近 10 个会话的标题与状态。",
+          id: "session-footer",
+          title: paged ? `第 ${page + 1} / ${totalPages} 页` : "刷新列表",
+          description:
+            sessionCount > 0
+              ? paged
+                ? `第 ${pageStart + 1}–${pageEnd} 个，共 ${sessionCount} 个`
+                : `最近 ${sessionCount} 个会话`
+              : "读取当前工作区最近的会话。",
         },
-        ui.button({
-          text: "刷新",
-          variant: "neutral",
-          size: "small",
-          icon: "refresh",
-          loading: sessionsLoading,
-          disabled: !live || sessionsLoading,
-          onPress: view.Handler(() => loadSessions()),
-        }),
+        ui.row({ gap: 8, align: "center" }, [
+          ...(paged
+            ? [
+                ui.button({
+                  key: "session-prev",
+                  text: "上一页",
+                  variant: "neutral",
+                  size: "small",
+                  disabled: pagingBusy || page === 0,
+                  onPress: view.Handler(() => {
+                    sessionPage = Math.max(0, page - 1)
+                    changed.Fire()
+                  }),
+                }),
+                ui.button({
+                  key: "session-next",
+                  text: "下一页",
+                  variant: "neutral",
+                  size: "small",
+                  disabled: pagingBusy || page >= totalPages - 1,
+                  onPress: view.Handler(() => {
+                    sessionPage = Math.min(totalPages - 1, page + 1)
+                    changed.Fire()
+                  }),
+                }),
+              ]
+            : []),
+          ui.button({
+            key: "session-refresh",
+            text: "刷新",
+            variant: "neutral",
+            size: "small",
+            icon: "refresh",
+            loading: sessionsLoading,
+            disabled: !live || sessionsLoading || Boolean(sessionBusy),
+            onPress: view.Handler(() => loadSessions()),
+          }),
+        ]),
       ),
     )
 
-    return ui.col({ w: "full", gap: 32 }, [
-      !live
-        ? ui.text("服务离线：当前只显示最后一次读取的内容，保存与刷新已暂停。", {
-            ...NOTE_STYLE,
-            color: "status-warning",
-            role: "status",
-          })
-        : null,
-      actionError
-        ? ui.text(actionError, {
-            size: 13,
-            weight: "regular",
-            lineHeight: 20,
-            color: "status-danger",
-            role: "alert",
-            wrap: true,
-          })
-        : null,
-
-      ui.settingsList({ title: "自动命名" }, [
+    const settingsPanel = ui.col({ w: "full", gap: 32 }, [
+      ui.settingsList({}, [
         ui.settingsRow(
           {
             id: "mode",
             title: "命名方式",
             description:
               draft.mode === "local"
-                ? "复用 OpenCode 原生标题调用并替换为更短的格式提示；不新增模型请求，也不增加费用。"
-                : "用自定义 OpenAI 兼容模型生成标题，不依赖当前会话或 OpenCode 已配置的模型。",
+                ? "复用原生标题调用，不新增模型请求或费用。"
+                : "用自定义 OpenAI 兼容模型生成标题，独立于 OpenCode 当前模型。",
           },
           inlineSelect(view, {
             key: MODE_TRIGGER_KEY,
@@ -651,7 +681,7 @@ export default plugin.defineWindow((ctx) => {
           {
             id: "enabled",
             title: "启用自动标题",
-            description: "关闭后不修改任何会话标题，已有标题保持不变。",
+            description: "关闭后不修改任何会话标题。",
           },
           ui.switch({
             label: "启用自动标题",
@@ -669,8 +699,8 @@ export default plugin.defineWindow((ctx) => {
             title: "子会话自动命名",
             description:
               draft.mode === "local"
-                ? "用首条消息在本地提取标题，不调用模型。"
-                : "用自定义模型为子会话生成标题；调用失败时回退到本地格式。",
+                ? "用首条消息本地提取标题，不调用模型。"
+                : "用自定义模型生成；失败时回退本地格式。",
           },
           ui.switch({
             label: "子会话自动命名",
@@ -688,8 +718,8 @@ export default plugin.defineWindow((ctx) => {
             title: "任务结束时自动更新标题",
             description:
               draft.mode === "custom"
-                ? "每个任务完成（会话空闲）后，用自定义模型判断当前标题：仍贴切就保持，否则更新。每个新任务约 1 次请求；手动保护的会话不自动改。"
-                : "仅自定义大模型模式生效。本地模式保持原生零额外调用，不会在任务结束时请求模型。",
+                ? "每个新任务完成后调用 1 次，不贴切才更新；手动标题不改。"
+                : "仅自定义模式生效；本地模式保持零额外调用。",
           },
           ui.switch({
             label: "任务结束时自动更新标题",
@@ -704,14 +734,13 @@ export default plugin.defineWindow((ctx) => {
       ]),
 
       draft.mode === "custom"
-        ? ui.col({ w: "full", gap: 16 }, [
-            ui.settingsList({ title: "自定义模型" }, [
+        ? ui.settingsList({ title: "自定义模型" }, [
               ui.settingsRow(
                 {
                   id: "custom-url",
                   title: "模型 URL",
                   description:
-                    "OpenAI 兼容接口。可填 Base URL（如 https://api.openai.com/v1）或完整 /chat/completions 地址。",
+                    "支持 Base URL 或完整 /chat/completions 地址。",
                 },
                 ui.field({
                   editor: urlEditor,
@@ -726,7 +755,7 @@ export default plugin.defineWindow((ctx) => {
                 {
                   id: "custom-key",
                   title: "API Key",
-                  description: "可选，以 Authorization: Bearer 发送；仅保存在本机插件存储。",
+                  description: "可选；仅保存在本机插件存储。",
                 },
                 ui.field({
                   editor: apiKeyEditor,
@@ -742,7 +771,7 @@ export default plugin.defineWindow((ctx) => {
                 {
                   id: "custom-model",
                   title: "模型 ID",
-                  description: "请求体里的 model 字段，可填写该服务支持的任何模型。",
+                  description: "请求体里的 model 字段。",
                 },
                 ui.field({
                   editor: modelEditor,
@@ -758,7 +787,7 @@ export default plugin.defineWindow((ctx) => {
                 {
                   id: "custom-effort",
                   title: "思考强度",
-                  description: "作为 reasoning_effort 发送；关闭时不发送该字段。是否生效取决于模型服务。",
+                  description: "作为 reasoning_effort 发送；关闭时不发送。",
                 },
                 inlineSelect(view, {
                   key: EFFORT_TRIGGER_KEY,
@@ -768,11 +797,6 @@ export default plugin.defineWindow((ctx) => {
                   onPress: openEffortMenu,
                 }),
               ),
-            ]),
-            ui.text(
-              "自定义模式下，每个新会话由该模型请求 1 次生成标题；失败会回退到 OpenCode 原生标题。子会话与任务结束更新也使用该模型。",
-              NOTE_STYLE,
-            ),
           ])
         : null,
 
@@ -796,74 +820,120 @@ export default plugin.defineWindow((ctx) => {
           }),
         ]),
         ui.text(
-          "保存后写入插件存储并覆盖 opencode.json 中的对应项；恢复会移除界面覆盖。预览与最近会话均使用已保存的设置。",
+          "保存写入插件存储并覆盖 opencode.json；恢复会移除覆盖。",
           NOTE_STYLE,
         ),
       ]),
+    ])
 
-      ui.settingsList({ title: "命名规则" }, [
-        ui.settingsRow({
-          id: "naming-format",
-          title: "格式：图标 对象｜目标",
-          description:
-            "图标按主题选择，对象写具体主题，目标写动作或结果；使用全角 ｜ 分隔，整条标题不超过 60 个字符。",
-        }),
-        ui.settingsRow({
-          id: "naming-icons",
-          title: "图标按主题选择",
-          description: ICON_CATEGORIES.join("　·　"),
-        }),
-      ]),
-
-      ui.settingsList({ title: "效果预览" }, [
-        ui.settingsRow(
-          {
-            id: "preview-input",
-            title: "输入消息或旧标题",
-            description: "输入一段原始消息或待规范化的标题；只做预览，不写入任何会话。",
-          },
-          ui.field({
-            editor: previewEditor,
-            label: "预览内容",
-            multiline: true,
-            minH: 64,
-            w: 320,
-            placeholder: "登录接口 500｜鉴权中间件排查",
-          }),
-        ),
-        ui.settingsRow(
-          {
-            id: "preview-run",
-            title: savedSnapshot.mode === "custom" ? "用自定义模型生成预览" : "用本地规则生成预览",
-            description:
-              savedSnapshot.mode === "custom"
-                ? "使用已保存的自定义模型真实请求 1 次标题（可能产生费用），不写入会话。"
-                : "使用已保存的本地规则：零模型调用、不写入会话。",
-          },
-          ui.button({
-            text:
-              previewLoading
-                ? "处理中…"
-                : savedSnapshot.mode === "custom"
-                  ? "用自定义模型预览"
-                  : "本地规范化预览",
-            variant: "neutral",
-            size: "small",
-            icon: "speech-bubble",
-            loading: previewLoading,
-            disabled: previewLoading || !live,
-            onPress: view.Handler(() => runPreview()),
-          }),
-        ),
-        ...previewRows,
-      ]),
+    return ui.col({ w: "full", gap: 32 }, [
+      !live
+        ? ui.text("服务离线：当前只显示最后一次读取的内容，保存与刷新已暂停。", {
+            ...NOTE_STYLE,
+            color: "status-warning",
+            role: "status",
+          })
+        : null,
+      actionError
+        ? ui.text(actionError, {
+            size: 13,
+            weight: "regular",
+            lineHeight: 20,
+            color: "status-danger",
+            role: "alert",
+            wrap: true,
+          })
+        : null,
 
       ui.col({ w: "full", gap: 16 }, [
-        ui.settingsList({ title: "最近会话" }, sessionRows),
-        ui.text(
-          "「规范标题 / 重新命名」只作用于该会话：本地模式做本地格式化；自定义模式调用已保存的自定义模型。",
-          NOTE_STYLE,
-        ),
+        ui.tabs({
+          items: [
+            { id: "settings", label: "自动命名", icon: "sliders" },
+            { id: "preview", label: "效果预览", icon: "speech-bubble" },
+            {
+              id: "sessions",
+              label: "最近会话",
+              icon: "clock",
+              ...(sessionCount > 0 ? { badge: String(sessionCount) } : {}),
+            },
+            { id: "rules", label: "命名规则", icon: "info" },
+          ],
+          value: activeTab,
+          onChange: view.Handler((event) => {
+            const next = event.value
+            if (next === "settings" || next === "preview" || next === "sessions" || next === "rules") {
+              activeTab = next
+              changed.Fire()
+            }
+          }),
+        }),
+        activeTab === "settings"
+          ? settingsPanel
+          : activeTab === "preview"
+          ? ui.settingsList({}, [
+              ui.settingsRow(
+                {
+                  id: "preview-input",
+                  title: "输入消息或旧标题",
+                  description: "输入原始消息或旧标题，仅用于预览。",
+                },
+                ui.field({
+                  editor: previewEditor,
+                  label: "预览内容",
+                  multiline: true,
+                  minH: 64,
+                  w: 320,
+                  placeholder: "登录接口 500｜鉴权中间件排查",
+                }),
+              ),
+              ui.settingsRow(
+                {
+                  id: "preview-run",
+                  title: "生成标题预览",
+                  description:
+                    savedSnapshot.mode === "custom"
+                      ? "调用已保存的自定义模型，1 次请求。"
+                      : "使用已保存的本地规则，零模型调用。",
+                },
+                ui.button({
+                  text:
+                    previewLoading
+                      ? "处理中…"
+                      : savedSnapshot.mode === "custom"
+                        ? "用自定义模型预览"
+                        : "本地规范化预览",
+                  variant: "neutral",
+                  size: "small",
+                  icon: "speech-bubble",
+                  loading: previewLoading,
+                  disabled: previewLoading || !live,
+                  onPress: view.Handler(() => runPreview()),
+                }),
+              ),
+              ...previewRows,
+            ])
+          : activeTab === "sessions"
+            ? ui.settingsList({}, sessionRows)
+            : ui.col({ w: "full", gap: 24 }, [
+                ui.settingsList({ title: "标题格式" }, [
+                  ui.settingsRow({
+                    id: "naming-format",
+                    title: "图标 对象｜目标",
+                    description:
+                      "两种模式共用：图标按主题选，对象写主题，目标写动作或结果，最长 60 个字符。",
+                  }),
+                ]),
+                ui.settingsList(
+                  { title: "图标分类" },
+                  ICON_CATEGORIES.map((category) =>
+                    ui.settingsRow({
+                      id: `naming-${category.id}`,
+                      title: `${category.icon} ${category.label}`,
+                      description: `示例：${category.example}`,
+                    }),
+                  ),
+                ),
+              ]),
       ]),
     ])
   }
@@ -880,7 +950,7 @@ export default plugin.defineWindow((ctx) => {
   ctx.AddSettingsPage({
     id: SETTINGS_PAGE_ID,
     title: "自动标题",
-    description: "默认复用 OpenCode 原生标题调用（零额外模型请求），可切换为自定义大模型；按主题选择图标并预览「图标 对象｜目标」标题。",
+    description: "默认复用原生标题调用（零额外模型请求），可切换自定义模型并预览标题效果。",
     icon: "speech-bubble",
     render: (view) => {
       const live = Server.IsLive()
