@@ -10,26 +10,22 @@ import {
   cleanPromptText,
   clipText,
   formatTitlePreview,
+  isCreationTitleWindow,
   isUntitledTitle,
   normalizeDecisions,
   normalizeOptions,
   parseSegmentedTitleResponse,
+  readSessionState as readState,
   splitSegmentedTitle,
   summarizeConversation,
+  wasPresetTitleMarkedManual,
   type CustomModelConfig,
   type Options,
+  type SessionState,
   type TitleDecision,
   type TitleMode,
 } from "./lib.ts"
 import { AutoTitleRpc } from "./rpc.ts"
-
-interface SessionState {
-  autoTitle?: string
-  manual: boolean
-  lastUserCount?: number
-  createdAt: number
-  updatedAt: number
-}
 
 const SETTINGS_STORAGE_KEY = "settings:v2"
 const DECISIONS_STORAGE_KEY = "decisions:v1"
@@ -38,22 +34,6 @@ const BUILTIN_PENDING_WINDOW_MS = 90_000
 
 function sessionStateKey(sessionID: string): string {
   return `${SESSION_STATE_PREFIX}${sessionID}`
-}
-
-function readState(value: unknown): SessionState | undefined {
-  if (!value || typeof value !== "object") return undefined
-  const raw = value as Record<string, unknown>
-  const now = Date.now()
-  const state: SessionState = {
-    manual: raw.manual === true,
-    createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : now,
-    updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now,
-  }
-  if (typeof raw.autoTitle === "string" && raw.autoTitle.trim()) state.autoTitle = raw.autoTitle.trim()
-  if (typeof raw.lastUserCount === "number" && Number.isFinite(raw.lastUserCount)) {
-    state.lastUserCount = Math.max(0, Math.round(raw.lastUserCount))
-  }
-  return state
 }
 
 function errorMessage(error: unknown): string {
@@ -244,7 +224,7 @@ export default Plugin.define({
       parentID?: string | null
       title?: string | null
       location?: { directory?: string; workspaceID?: string | null } | null
-      time?: { updated?: number }
+      time?: { created?: number; updated?: number }
     }
 
     const pluginLocation = ctx.location as { directory: string; workspaceID?: string | null }
@@ -412,12 +392,35 @@ export default Plugin.define({
       return true
     }
 
+    const rememberPresetTitle = (sessionID: string, title: string, state?: SessionState): void => {
+      const now = Date.now()
+      saveState(sessionID, {
+        manual: false,
+        presetTitle: title,
+        createdAt: state?.createdAt ?? now,
+        updatedAt: now,
+      })
+      log("preset title recorded", sessionID, JSON.stringify(title))
+    }
+
+    const handleCreated = async (sessionID: string, title: string): Promise<void> => {
+      if (disposedRef.value || !sessionID) return
+      const clean = typeof title === "string" ? title.trim() : ""
+      if (isUntitledTitle(clean)) return
+      if (!(await effectiveOptions()).enabled) return
+      const session = await fetchSession(sessionID)
+      if (!session || !sameLocation(session.location)) return
+      const state = await loadState(sessionID)
+      if (state?.manual || state?.autoTitle) return
+      rememberPresetTitle(sessionID, clean, state)
+    }
+
     const handleRenamed = async (sessionID: string, title: string): Promise<void> => {
       if (disposedRef.value || !sessionID) return
       if (!(await effectiveOptions()).enabled) return
       const clean = typeof title === "string" ? title.trim() : ""
       const now = Date.now()
-      const state = await loadState(sessionID)
+      let state = await loadState(sessionID)
 
       if (isUntitledTitle(clean)) {
         pendingNativeTitle.delete(sessionID)
@@ -483,6 +486,14 @@ export default Plugin.define({
         }
       }
 
+      if (!state?.manual && state?.presetTitle === clean && !state?.autoTitle) return
+      if (!state) {
+        const session = await fetchSession(sessionID)
+        if (isCreationTitleWindow(session?.time?.created, now)) {
+          rememberPresetTitle(sessionID, clean)
+          return
+        }
+      }
       if (state?.autoTitle === clean) return
       markManual(sessionID, state)
     }
@@ -496,7 +507,17 @@ export default Plugin.define({
       if (session.parentID && !config.includeChildren) return
 
       const current = currentTitle(session)
-      const state = await loadState(sessionID)
+      let state = await loadState(sessionID)
+      if (current && wasPresetTitleMarkedManual(state, session.time?.created, current)) {
+        state = {
+          manual: false,
+          presetTitle: current,
+          createdAt: state?.createdAt ?? Date.now(),
+          updatedAt: Date.now(),
+        }
+        saveState(sessionID, state)
+        log("reclassified preset title", sessionID, JSON.stringify(current))
+      }
 
       if (current) {
         // Custom mode only: at task completion, update top-level non-manual titles with the custom model.
@@ -1012,7 +1033,7 @@ export default Plugin.define({
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({
-          types: ["session.renamed", "session.deleted"],
+          types: ["session.created", "session.renamed", "session.deleted"],
           signal: controller.signal,
         })) {
           if (disposedRef.value) break
@@ -1036,6 +1057,15 @@ export default Plugin.define({
             pendingNativeDecision.delete(sessionID)
             saveState(sessionID, undefined)
             log("removed-state", sessionID)
+            continue
+          }
+
+          if (rawEvent.type === "session.created") {
+            const createdTitle = typeof rawEvent.data?.title === "string" ? rawEvent.data.title : ""
+            if (isUntitledTitle(createdTitle)) continue
+            const session = await fetchSession(sessionID)
+            if (!session || !sameLocation(session.location)) continue
+            await handleCreated(sessionID, createdTitle)
             continue
           }
 

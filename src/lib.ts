@@ -628,3 +628,55 @@ export function appendDecision(
 ): TitleDecision[] {
   return [decision, ...list.filter((item) => item.id !== decision.id)].slice(0, Math.max(1, limit))
 }
+
+export interface SessionState {
+  autoTitle?: string
+  presetTitle?: string
+  manual: boolean
+  lastUserCount?: number
+  createdAt: number
+  updatedAt: number
+}
+
+/** Titles supplied when an external dispatcher creates a session are provisional, not human renames. */
+export const PRESET_TITLE_WINDOW_MS = 2_000
+
+export function readSessionState(value: unknown, now: number = Date.now()): SessionState | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const raw = value as Record<string, unknown>
+  const state: SessionState = {
+    manual: raw.manual === true,
+    createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now,
+  }
+  if (typeof raw.autoTitle === "string" && raw.autoTitle.trim()) state.autoTitle = raw.autoTitle.trim()
+  if (typeof raw.presetTitle === "string" && raw.presetTitle.trim()) state.presetTitle = raw.presetTitle.trim()
+  if (typeof raw.lastUserCount === "number" && Number.isFinite(raw.lastUserCount)) {
+    state.lastUserCount = Math.max(0, Math.round(raw.lastUserCount))
+  }
+  return state
+}
+
+export function isCreationTitleWindow(sessionCreatedAt: unknown, at: number): boolean {
+  return (
+    typeof sessionCreatedAt === "number" &&
+    Number.isFinite(sessionCreatedAt) &&
+    sessionCreatedAt > 0 &&
+    Math.abs(at - sessionCreatedAt) <= PRESET_TITLE_WINDOW_MS
+  )
+}
+
+/**
+ * Heal state written by versions that treated an external creation title as a human rename.
+ * Only the untouched, creation-time manual marker qualifies; any later rename or tracked auto title stays manual.
+ */
+export function wasPresetTitleMarkedManual(
+  state: SessionState | undefined,
+  sessionCreatedAt: unknown,
+  currentTitle: unknown,
+): boolean {
+  if (!state?.manual || state.autoTitle || state.presetTitle) return false
+  if (typeof currentTitle !== "string" || isUntitledTitle(currentTitle)) return false
+  if (state.updatedAt !== state.createdAt || state.lastUserCount !== undefined) return false
+  return isCreationTitleWindow(sessionCreatedAt, state.createdAt)
+}

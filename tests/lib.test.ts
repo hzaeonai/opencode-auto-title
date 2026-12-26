@@ -13,13 +13,16 @@ import {
   buildNativeTitlePrompt,
   cleanPromptText,
   formatTitlePreview,
+  isCreationTitleWindow,
   isUntitledTitle,
   normalizeDecisions,
   normalizeOptions,
   parseSegmentedTitleResponse,
   parseTitleResponse,
+  readSessionState,
   splitSegmentedTitle,
   summarizeConversation,
+  wasPresetTitleMarkedManual,
   type TitleDecision,
 } from "../src/lib.ts"
 
@@ -329,4 +332,36 @@ test("title decisions restore only valid records and keep newest history capped"
   assert.equal(history.at(-1)?.id, `d-4`)
   assert.equal(appendDecision(history, { ...valid, id: "d-3" })[0]?.id, "d-3")
   assert.equal(appendDecision(history, { ...valid, id: "d-3" }).filter((item) => item.id === "d-3").length, 1)
+})
+
+test("session state preserves provisional preset titles separately from tracked auto titles", () => {
+  assert.equal(readSessionState(undefined), undefined)
+  assert.deepEqual(
+    readSessionState({ manual: false, presetTitle: " Sourcewright 1A 文档与源码引擎修复 ", createdAt: 100, updatedAt: 120 }),
+    { manual: false, presetTitle: "Sourcewright 1A 文档与源码引擎修复", createdAt: 100, updatedAt: 120 },
+  )
+  assert.deepEqual(
+    readSessionState({ manual: false, autoTitle: "💻 插件｜修复", lastUserCount: 3, createdAt: 100, updatedAt: 200 }),
+    { manual: false, autoTitle: "💻 插件｜修复", lastUserCount: 3, createdAt: 100, updatedAt: 200 },
+  )
+})
+
+test("only untouched creation-time manual markers are reclassified as preset titles", () => {
+  const created = 1_798_270_924_743
+  const legacy = { manual: true, createdAt: created + 7, updatedAt: created + 7 }
+  assert.equal(isCreationTitleWindow(created, created + 7), true)
+  assert.equal(isCreationTitleWindow(created, created + 2_001), false)
+  assert.equal(isCreationTitleWindow(undefined, created), false)
+  assert.equal(wasPresetTitleMarkedManual(legacy, created, "Sourcewright 1A 文档与源码引擎修复"), true)
+  assert.equal(wasPresetTitleMarkedManual(legacy, created, "New session - 2026-12-26T07:42:04.743Z"), false)
+  assert.equal(wasPresetTitleMarkedManual(legacy, created, ""), false)
+  assert.equal(wasPresetTitleMarkedManual({ ...legacy, createdAt: created - 5_000 }, created, "任务"), false)
+  assert.equal(wasPresetTitleMarkedManual({ ...legacy, autoTitle: "💻 自动标题｜已修改" }, created, "任务"), false)
+  assert.equal(wasPresetTitleMarkedManual({ ...legacy, presetTitle: "任务" }, created, "任务"), false)
+  assert.equal(wasPresetTitleMarkedManual({ ...legacy, lastUserCount: 1 }, created, "任务"), false)
+  assert.equal(wasPresetTitleMarkedManual({ ...legacy, updatedAt: created + 500 }, created, "任务"), false)
+  assert.equal(
+    wasPresetTitleMarkedManual({ ...legacy, createdAt: created + 1_000, updatedAt: created + 1_000 }, created + 10_000, "任务"),
+    false,
+  )
 })
