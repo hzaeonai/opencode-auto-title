@@ -92,6 +92,38 @@ const decisionItemSchema = {
   additionalProperties: false,
 } as const
 
+const usageRangeSchema = {
+  type: "string",
+  enum: ["today", "last7", "last30", "all"],
+} as const
+
+const usageOutputSchema = {
+  type: "object",
+  properties: {
+    range: usageRangeSchema,
+    requests: { type: "integer", minimum: 0 },
+    successes: { type: "integer", minimum: 0 },
+    failures: { type: "integer", minimum: 0 },
+    inputTokens: { type: "integer", minimum: 0 },
+    outputTokens: { type: "integer", minimum: 0 },
+    totalTokens: { type: "integer", minimum: 0 },
+    estimatedRequests: { type: "integer", minimum: 0 },
+    estimated: { type: "boolean" },
+  },
+  required: [
+    "range",
+    "requests",
+    "successes",
+    "failures",
+    "inputTokens",
+    "outputTokens",
+    "totalTokens",
+    "estimatedRequests",
+    "estimated",
+  ],
+  additionalProperties: false,
+} as const
+
 export const AutoTitleRpc = Rpc.define({
   id: AUTO_TITLE_RPC_ID,
   methods: {
@@ -192,6 +224,15 @@ export const AutoTitleRpc = Rpc.define({
         required: ["sessions"],
         additionalProperties: false,
       },
+    },
+    getUsage: {
+      input: {
+        type: "object",
+        properties: { range: usageRangeSchema },
+        required: ["range"],
+        additionalProperties: false,
+      },
+      output: usageOutputSchema,
     },
     listDecisions: {
       input: {

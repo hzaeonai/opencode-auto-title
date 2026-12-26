@@ -1,7 +1,7 @@
 {
   "name": "opencode-auto-title",
   "version": "0.9.0",
-  "description": "Native zero-extra-call automatic conversation titles for OpenCode V2: icon + segmented titles, desktop settings and terminal menu.",
+  "description": "Automatic conversation titles for OpenCode V2 with native UI, keychain-backed custom endpoint auth and local model usage statistics.",
   "private": true,
   "type": "module",
   "exports": {

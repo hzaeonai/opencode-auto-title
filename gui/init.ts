@@ -35,6 +35,22 @@ const EFFORT_TRIGGER_KEY = "auto-title-effort-trigger"
 const DECISION_PAGE_SIZE = 5
 const API_KEY_SECRET = "custom_model_api_key"
 const API_KEY_MAX_LENGTH = 2560
+const USAGE_RANGE_KEY = "auto-title-usage-range"
+type UsageRange = "today" | "last7" | "last30" | "all"
+const USAGE_RANGES: UsageRange[] = ["today", "last7", "last30", "all"]
+const USAGE_LABELS: Record<UsageRange, string> = { today: "今日", last7: "近 7 天", last30: "近 30 天", all: "全部" }
+
+interface UsageSummary {
+  range: UsageRange
+  requests: number
+  successes: number
+  failures: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  estimatedRequests: number
+  estimated: boolean
+}
 
 interface CustomConfig {
   url: string
@@ -115,6 +131,14 @@ function normalizeOptions(value: Options | undefined): Options {
   }
 }
 
+function formatCount(value: number): string {
+  return Math.max(0, Math.floor(value)).toLocaleString("en-US")
+}
+
+function emptyUsage(range: UsageRange): UsageSummary {
+  return { range, requests: 0, successes: 0, failures: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedRequests: 0, estimated: false }
+}
+
 function padTime(value: number): string {
   return String(value).padStart(2, "0")
 }
@@ -165,6 +189,12 @@ export default plugin.defineWindow((ctx) => {
 
   let preview: PreviewPayload | undefined
   let previewLoading = false
+  let usageRange: UsageRange = "today"
+  let usageSummary: UsageSummary = emptyUsage("today")
+  let usageLoading = false
+  let usageError = ""
+  let usageSequence = 0
+  let usageFetchedAt = 0
 
   const urlEditor = ctx.CreateEditor("")
   const apiKeyEditor = ctx.CreateEditor("")
@@ -292,6 +322,53 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  const loadUsage = async (range: UsageRange = usageRange) => {
+    const sequence = ++usageSequence
+    usageRange = range
+    usageLoading = true
+    usageError = ""
+    usageFetchedAt = Date.now()
+    changed.Fire()
+    if (!Server.IsLive()) {
+      if (sequence === usageSequence) {
+        usageLoading = false
+        usageSummary = emptyUsage(range)
+        usageError = "服务未连接"
+        changed.Fire()
+      }
+      return
+    }
+    try {
+      const res = await rpc<UsageSummary>("getUsage", { range })
+      if (sequence !== usageSequence) return
+      if (!res.ok || !res.json) throw new Error(res.error ?? `RPC 请求失败（HTTP ${res.status}）`)
+      const n = (value: unknown): number =>
+        typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+      const raw = res.json
+      usageSummary = {
+        range,
+        requests: n(raw.requests),
+        successes: n(raw.successes),
+        failures: n(raw.failures),
+        inputTokens: n(raw.inputTokens),
+        outputTokens: n(raw.outputTokens),
+        totalTokens: n(raw.totalTokens),
+        estimatedRequests: n(raw.estimatedRequests),
+        estimated: raw.estimated === true,
+      }
+    } catch (error) {
+      if (sequence === usageSequence) {
+        usageError = errorText(error)
+        usageSummary = emptyUsage(range)
+      }
+    } finally {
+      if (sequence === usageSequence) {
+        usageLoading = false
+        changed.Fire()
+      }
+    }
+  }
+
   const loadConfig = async () => {
     status = "loading"
     loadError = ""
@@ -315,6 +392,7 @@ export default plugin.defineWindow((ctx) => {
       status = "ready"
       changed.Fire()
       await loadDecisions()
+      await loadUsage(usageRange)
     } catch (error) {
       status = "error"
       loadError = errorText(error)
@@ -581,6 +659,24 @@ export default plugin.defineWindow((ctx) => {
       ],
     )
 
+  const openUsageRangeMenu = async (busy: boolean) => {
+    if (busy) return
+    try {
+      const picked = await Menu.OpenAsync({
+        anchorKey: USAGE_RANGE_KEY,
+        label: "统计区间",
+        align: "end",
+        minWidth: 152,
+        items: USAGE_RANGES.map((range) => ({ id: range, title: USAGE_LABELS[range], checked: usageRange === range })),
+      })
+      const next = USAGE_RANGES.find((range) => range === picked)
+      if (next) await loadUsage(next)
+    } catch (error) {
+      usageError = errorText(error)
+      changed.Fire()
+    }
+  }
+
   const renderPreviewRows = (result: PreviewPayload): UiNode[] => {
     if (result.action === "error") {
       return [
@@ -643,6 +739,10 @@ export default plugin.defineWindow((ctx) => {
     }
 
     const busy = !live || saving || resetting
+    const usage = usageSummary
+    const usageDescription = usageError
+      ? `读取失败：${usageError}`
+      : `输入 ${formatCount(usage.inputTokens)} · 输出 ${formatCount(usage.outputTokens)}${usage.estimated ? " · 含估算" : ""}`
     const previewRows = preview ? renderPreviewRows(preview) : []
     const decisionRows: UiNode[] = []
     if (decisionsError) {
@@ -874,6 +974,36 @@ export default plugin.defineWindow((ctx) => {
           ])
         : null,
 
+      ui.settingsList({ title: "模型消耗" }, [
+        ui.settingsRow(
+          { id: "usage-range", title: "统计区间", description: "仅统计插件发起的自定义模型调用。" },
+          inlineSelect(view, {
+            key: USAGE_RANGE_KEY,
+            label: "统计区间",
+            value: USAGE_LABELS[usageRange],
+            disabled: !live || usageLoading,
+            onPress: () => openUsageRangeMenu(!live || usageLoading),
+          }),
+        ),
+        ui.settingsRow(
+          {
+            id: "usage-calls",
+            title: "模型调用",
+            description: `成功 ${formatCount(usage.successes)} 次 · 失败 ${formatCount(usage.failures)} 次`,
+          },
+          ui.text(`${formatCount(usage.requests)} 次`, { size: 13, weight: "medium", lineHeight: 20, color: "text-chrome" }),
+        ),
+        ui.settingsRow(
+          { id: "usage-tokens", title: "Token 消耗", description: usageDescription },
+          ui.text(`${usage.estimated ? "≈ " : ""}${formatCount(usage.totalTokens)}`, {
+            size: 13,
+            weight: "medium",
+            lineHeight: 20,
+            color: "text-chrome",
+          }),
+        ),
+      ]),
+
       ui.row({ gap: 8, align: "center", justify: "end", w: "full" }, [
         ui.button({
           text: "恢复默认",
@@ -992,8 +1122,16 @@ export default plugin.defineWindow((ctx) => {
     icon: "speech-bubble",
     render: (view) => {
       const live = Server.IsLive()
+      if (status === "ready" && !usageLoading && Date.now() - usageFetchedAt > 1500) {
+        task.spawn(() => loadUsage(usageRange))
+      }
       const editors = `${urlEditor.Version()}:${apiKeyEditor.Version()}:${modelEditor.Version()}:${previewEditor.Version()}`
-      return view.Memo("auto-title-settings", `${changed.Version()}:${live}:${editors}`, () => buildPage(view, live))
+      const usageKey = `${usageSummary.requests}:${usageSummary.successes}:${usageSummary.failures}:${usageSummary.inputTokens}:${usageSummary.outputTokens}:${usageSummary.totalTokens}:${usageSummary.estimated}`
+      return view.Memo(
+        "auto-title-settings",
+        `${changed.Version()}:${live}:${editors}:${usageRange}:${usageLoading}:${usageError}:${usageKey}`,
+        () => buildPage(view, live),
+      )
     },
   })
 

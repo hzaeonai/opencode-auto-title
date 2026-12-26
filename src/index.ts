@@ -26,6 +26,20 @@ import {
   type TitleMode,
 } from "./lib.ts"
 import { AutoTitleRpc } from "./rpc.ts"
+import {
+  USAGE_STORAGE_KEY,
+  emptyUsageStore,
+  estimateModelUsage,
+  isUsageRange,
+  normalizeUsageStore,
+  recordUsage,
+  summarizeUsage,
+  type ModelUsage,
+  type UsageCall,
+  type UsageRange,
+  type UsageStore,
+  type UsageSummary,
+} from "./usage.ts"
 
 const SETTINGS_STORAGE_KEY = "settings:v2"
 const DECISIONS_STORAGE_KEY = "decisions:v1"
@@ -91,21 +105,40 @@ function extractCustomText(payload: unknown): string {
   return ""
 }
 
+interface CustomTitleResult {
+  text: string
+  usage: ModelUsage
+}
+
+function providerUsage(data: unknown): ModelUsage | undefined {
+  if (!data || typeof data !== "object") return undefined
+  const usage = (data as Record<string, unknown>).usage
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return undefined
+  const raw = usage as Record<string, unknown>
+  const count = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined
+  const input = count(raw.prompt_tokens ?? raw.input_tokens)
+  const output = count(raw.completion_tokens ?? raw.output_tokens)
+  if (input === undefined || output === undefined) return undefined
+  return { inputTokens: input, outputTokens: output, estimated: false }
+}
+
 async function requestCustomTitle(
   custom: CustomModelConfig,
   apiKey: string,
   userPrompt: string,
   timeoutMs: number = 20_000,
-): Promise<string> {
+): Promise<CustomTitleResult> {
   const candidates = customEndpointCandidates(custom.url)
   if (candidates.length === 0) throw new Error("未配置模型 URL")
   if (!custom.model.trim()) throw new Error("未配置模型 ID")
+  const messages = [
+    { role: "system", content: buildNativeTitlePrompt(TITLE_MAX_LENGTH) },
+    { role: "user", content: userPrompt },
+  ]
   const body: Record<string, unknown> = {
     model: custom.model.trim(),
-    messages: [
-      { role: "system", content: buildNativeTitlePrompt(TITLE_MAX_LENGTH) },
-      { role: "user", content: userPrompt },
-    ],
+    messages,
     stream: false,
   }
   if (custom.reasoningEffort !== "off") body.reasoning_effort = custom.reasoningEffort
@@ -144,7 +177,10 @@ async function requestCustomTitle(
       }
       const content = extractCustomText(data)
       if (!content) throw new Error("自定义模型响应中没有文本内容")
-      return content
+      const usage =
+        providerUsage(data) ??
+        estimateModelUsage(messages.map((message) => message.content).join("\n"), content)
+      return { text: content, usage }
     } catch (error) {
       const status = (error as { status?: unknown })?.status
       if (typeof status === "number" && (status === 404 || status === 405) && index < candidates.length - 1) {
@@ -498,6 +534,53 @@ export default Plugin.define({
       markManual(sessionID, state)
     }
 
+    let usageCache: UsageStore | undefined
+    let usageWrite: Promise<void> = Promise.resolve()
+
+    const loadUsageStore = async (): Promise<UsageStore> => {
+      if (usageCache) return usageCache
+      let next = emptyUsageStore()
+      try {
+        next = normalizeUsageStore(await ctx.storage.get(USAGE_STORAGE_KEY))
+      } catch {
+        // Usage accounting is best-effort and must never break title generation.
+      }
+      usageCache = next
+      return next
+    }
+
+    const persistUsage = (store: UsageStore): Promise<void> => {
+      const snapshot = JSON.parse(JSON.stringify(store)) as UsageStore
+      usageWrite = usageWrite
+        .catch(() => undefined)
+        .then(async () => {
+          await ctx.storage.set(USAGE_STORAGE_KEY, snapshot as never)
+        })
+      return usageWrite.catch(() => undefined)
+    }
+
+    const recordUsageCall = async (call: UsageCall): Promise<void> => {
+      try {
+        const store = await loadUsageStore()
+        const next = recordUsage(store, call)
+        usageCache = next
+        await persistUsage(next)
+      } catch {
+        // Statistics are independent from naming results.
+      }
+    }
+
+    const callCustomModel = async (custom: CustomModelConfig, userPrompt: string): Promise<string> => {
+      try {
+        const response = await requestCustomTitle(custom, activeApiKey(), userPrompt)
+        await recordUsageCall({ at: Date.now(), ok: true, usage: response.usage })
+        return response.text
+      } catch (error) {
+        await recordUsageCall({ at: Date.now(), ok: false })
+        throw error
+      }
+    }
+
     const handleIdle = async (sessionID: string): Promise<void> => {
       if (disposedRef.value) return
       const config = await effectiveOptions()
@@ -542,9 +625,8 @@ export default Plugin.define({
         const count = Math.max(1, summary.userCount)
         if (count <= (state?.lastUserCount ?? 0)) return
         try {
-          const raw = await requestCustomTitle(
+          const raw = await callCustomModel(
             config.custom,
-            activeApiKey(),
             buildCustomTitleUserPrompt({
               firstUserText: summary.firstUserText || summary.recentText,
               currentTitle: current,
@@ -630,9 +712,8 @@ export default Plugin.define({
       let customFallback = false
       if (config.mode === "custom" && customReady(config.custom)) {
         try {
-          const raw = await requestCustomTitle(
+          const raw = await callCustomModel(
             config.custom,
-            activeApiKey(),
             buildCustomTitleUserPrompt({ firstUserText: rawSource }),
           )
           const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH)
@@ -734,10 +815,9 @@ export default Plugin.define({
             return fail("custom", "自定义模式尚未填写模型 URL 和模型 ID，请先配置并保存", config.custom.model)
           }
           try {
-            const raw = await requestCustomTitle(
-              config.custom,
-              activeApiKey(),
-              buildCustomTitleUserPrompt({ firstUserText: text }),
+            const raw = await callCustomModel(
+            config.custom,
+            buildCustomTitleUserPrompt({ firstUserText: text }),
             )
             const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH)
             if (parsed.kind !== "title") return fail("custom", "自定义模型没有返回可用的标题", config.custom.model)
@@ -797,10 +877,9 @@ export default Plugin.define({
           decisionModel = config.custom.model
           decisionReason = "手动规范 · 模型更新标题"
           try {
-            const raw = await requestCustomTitle(
-              config.custom,
-              activeApiKey(),
-              buildCustomTitleUserPrompt({
+            const raw = await callCustomModel(
+            config.custom,
+            buildCustomTitleUserPrompt({
                 firstUserText: rawSource || current,
                 currentTitle: current || undefined,
                 recentText: current ? summary.recentText : undefined,
@@ -954,6 +1033,10 @@ export default Plugin.define({
         const page = items.slice(offset, offset + limit)
         return { decisions: page, total: items.length, offset, hasMore: offset + page.length < items.length }
       },
+      getUsage: async (input: any): Promise<UsageSummary> => {
+        const range: UsageRange = isUsageRange(input?.range) ? input.range : "today"
+        return summarizeUsage(await loadUsageStore(), range, Date.now())
+      },
     }
 
     const registrations: Array<{ dispose: () => Promise<void> | void }> = []
@@ -989,10 +1072,9 @@ export default Plugin.define({
             const rawSource = summary.firstUserText || summary.recentText
             const source = cleanPromptText(rawSource) || rawSource
             if (!source) throw new Error("没有可用于标题的消息文本")
-            const raw = await requestCustomTitle(
-              config.custom,
-              activeApiKey(),
-              buildCustomTitleUserPrompt({ firstUserText: source }),
+            const raw = await callCustomModel(
+            config.custom,
+            buildCustomTitleUserPrompt({ firstUserText: source }),
             )
             const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH)
             if (parsed.kind !== "title") throw new Error("自定义模型没有返回可用的标题")
