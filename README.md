@@ -11,7 +11,7 @@
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-eab308?style=flat-square" alt="许可证 · MIT"></a>
   <img src="https://img.shields.io/badge/OpenCode-V2.6.7-3776ab?style=flat-square" alt="OpenCode V2.6.7">
-  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.7.1-16a34a?style=flat-square" alt="版本 · 0.7.1">
+  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.8.0-16a34a?style=flat-square" alt="版本 · 0.8.0">
 </p>
 
 </div>
@@ -50,14 +50,14 @@
 | 📚 | 学习 / 教程 | `📚 TypeScript 泛型｜学习笔记` |
 | 💬 | 日常 / 其他 | `💬 日常对话｜简短寒暄` |
 
-本地规则在缺少图标或遇到旧式纯标题时，会按对象与目标中的关键词归入相应图标；自定义模式沿用同一套提示词与本地解析兜底。标题最长 60 个字符；对象写具体主题，目标写要完成的动作或想得到的结果。桌面设置页的「最近决策」保留最近 20 次已改/未改记录，包含前后标题、原因、时间与会话标识。
+本地规则在缺少图标或遇到旧式纯标题时，会按对象与目标中的关键词归入相应图标；自定义模式沿用同一套提示词与本地解析兜底。标题最长 60 个字符；对象写具体主题，目标写要完成的动作或想得到的结果。桌面设置页的「最近决策」保留最近 200 次已改/未改记录，包含前后标题、原因、时间与会话标识，每页 5 条并支持翻页。
 
 使用边界：
 
 - OpenCode 会话标题是单个字符串，图标用 emoji、分段用全角 `｜`；受宿主限制无法渲染独立矢量图标组件。
 - 本地模式零新增模型调用，因此不做语义级自动话题更新；需要自动更新时切到自定义模式（任务结束评估）或手动重新命名。
-- 自定义模型仅支持 OpenAI 兼容 `/chat/completions`；API Key 保存在本机插件存储，不是系统钥匙串；费用由自定义模型服务计费。
-- 已在 OpenCode 2.6.7 上验证服务端、TUI 与 GUI 类型检查及 14 项单元测试；GUI 与 hook 属 OpenCode V2 实验接口，升级后需复验。
+- 自定义模型仅支持 OpenAI 兼容 `/chat/completions`；费用由自定义模型服务计费。桌面端把 API Key 存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），不写入插件存储或日志；服务端只在内存中持有。系统钥匙串不可用或纯 TUI 时，可通过环境变量 `OPENCODE_AUTO_TITLE_API_KEY` 提供。带 Key 的请求远端仅允许 HTTPS，HTTP 仅允许本机回环地址，并拒绝重定向。
+- 已在 OpenCode 2.6.7 上验证服务端、TUI 与 GUI 类型检查及 15 项单元测试；GUI 与 hook 属 OpenCode V2 实验接口，升级后需复验。
 
 <a name="quick-start"></a>
 
@@ -91,9 +91,9 @@ rsync -a --delete --exclude node_modules --exclude tests --exclude .git ./ "$DES
 
 ### 模式与配置
 
-- `mode: "local"`（默认）零额外调用；切到 `custom` 时填写模型 URL、API Key（可选）、模型 ID、推理强度并点「保存」。设置在插件存储 `settings:v2`，保存后覆盖 `opencode.json` 同名项，「恢复默认」移除覆盖。
+- `mode: "local"`（默认）零额外调用；切到 `custom` 时填写模型 URL、API Key（可选）、模型 ID、推理强度并点「保存」。普通设置在插件存储 `settings:v2`（不含 API Key），保存后覆盖 `opencode.json` 同名项；「恢复默认」移除配置覆盖并删除系统钥匙串中的 API Key。
 - 自定义模式可开启「任务结束时更新标题」（`autoUpdate`，默认开）：每个新任务完成调用 1 次自定义模型，回 `KEEP` 保持或更新标题；同一任务不重复调用，手动保护会话不自动改。本地模式不做语义级自动更新。
-- 模型 URL 填完整 `/chat/completions` 或 Base URL（如 `https://api.openai.com/v1`）；API Key 仅保存在本机插件存储，不写日志；自定义请求超时 20 秒，失败自动回退 OpenCode 原生标题。
+- 模型 URL 填完整 `/chat/completions` 或 Base URL（如 `https://api.openai.com/v1`）；未写协议时远端默认 HTTPS、回环地址默认 HTTP。API Key 不写插件存储、不写日志，自定义请求超时 20 秒，失败自动回退 OpenCode 原生标题。
 - 桌面设置页底部可展开「标题预览」与「最近决策」；预览使用已保存设置，本地模式为零调用本地格式化，自定义模式调用自定义模型。
 - 手动改过的标题不会被后台自动改写；清空标题或回退为 `New session - …` / `Child session - …` 后重新接管。
 
@@ -102,11 +102,11 @@ rsync -a --delete --exclude node_modules --exclude tests --exclude .git ./ "$DES
 ## 亮点
 
 - 本地模式（默认）：复用 OpenCode 原生 title 调用并替换为更短格式提示，零新增模型请求，不轮询、无后台任务。
-- 自定义大模型模式：OpenAI 兼容 URL / API Key / 模型 ID / 推理强度，不依赖当前会话或 OpenCode 模型配置。
+- 自定义大模型模式：OpenAI 兼容 URL / 模型 ID / 推理强度；API Key 由桌面端存入系统钥匙串，不写入插件存储或日志。
 - 标题统一为「图标 对象｜目标」；缺图标、半角 \|、JSON 或旧式纯标题由本地解析器补齐并限长 60 字符。
 - 任务结束自动更新：自定义模式下每个新任务完成调用 1 次评估，返回 KEEP 保持或更新；手动保护标题不覆盖。
 - 桌面与终端统一：桌面原生设置页（设置 → 会话自动命名）与 TUI /auto-title 菜单共用存储、RPC 和规则。
-- 最近决策：桌面设置页可展开「最近决策」，查看最近 20 次已改/未改、前后标题、触发原因与时间。
+- 最近决策：桌面设置页可展开「最近决策」，查看最近 200 次已改/未改、前后标题、触发原因与时间，每页 5 条。
 
 ## 常用命令
 

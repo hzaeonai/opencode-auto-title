@@ -6,7 +6,6 @@ type ReasoningEffort = "off" | "low" | "medium" | "high"
 
 interface CustomConfig {
   url: string
-  apiKey: string
   model: string
   reasoningEffort: ReasoningEffort
 }
@@ -22,6 +21,7 @@ interface Options {
 interface ConfigResponse {
   options: Options
   saved: boolean
+  apiKeySet: boolean
 }
 
 interface SessionRow {
@@ -164,7 +164,7 @@ export default Plugin.define({
       }
     }
 
-    const configureMode = async (current: Options) => {
+    const configureMode = async (current: Options, apiKeySet: boolean) => {
       const mode = await context.ui.dialog.select<TitleMode>({
         title: "命名方式",
         current: current.mode,
@@ -207,10 +207,10 @@ export default Plugin.define({
 
       const apiKey = await context.ui.dialog.prompt({
         title: "API Key（可选）",
-        description: current.custom.apiKey
-          ? "已保存 Key；留空保持不变，输入新值则覆盖。"
-          : "可选；仅保存在本机插件存储。",
-        placeholder: current.custom.apiKey ? "留空保留当前 Key" : "sk-…（可留空）",
+        description: apiKeySet
+          ? "已有可用 Key；留空保持不变。"
+          : "仅本次运行有效；持久保存请用桌面钥匙串或环境变量。",
+        placeholder: apiKeySet ? "留空保留当前 Key" : "sk-…（可留空）",
       })
       if (apiKey === undefined) return
 
@@ -227,7 +227,7 @@ export default Plugin.define({
       }
 
       const effort = await context.ui.dialog.select<ReasoningEffort>({
-        title: "思考强度",
+        title: "推理强度",
         current: current.custom.reasoningEffort,
         options: [
           { title: "关闭", value: "off", footer: "默认" },
@@ -243,16 +243,23 @@ export default Plugin.define({
         mode: "custom",
         custom: {
           url: url.trim(),
-          apiKey: apiKey.trim() ? apiKey.trim() : current.custom.apiKey,
           model: model.trim(),
           reasoningEffort: effort,
         },
       }
       try {
+        const nextKey = apiKey.trim()
+        if (nextKey) {
+          if (nextKey.length > 2560 || /[\r\n\x00]/.test(nextKey)) {
+            context.ui.toast.show({ title: "API Key 格式无效", message: "未保存。", variant: "warning" })
+            return
+          }
+          await rpc.setApiKey({ apiKey: nextKey }, scoped())
+        }
         const saved = await saveOptions(next)
         context.ui.toast.show({
           title: "已切换到自定义模型",
-          message: `${saved.custom.model} · 思考强度 ${saved.custom.reasoningEffort}`,
+          message: `${saved.custom.model} · 推理强度 ${saved.custom.reasoningEffort}${nextKey ? " · Key 仅本次运行有效" : ""}`,
           variant: "success",
         })
       } catch (error) {
@@ -312,7 +319,7 @@ export default Plugin.define({
       if (!choice) return
 
       if (choice === "mode") {
-        await configureMode(config.options)
+        await configureMode(config.options, config.apiKeySet)
         return
       }
       if (choice === "preview") {
@@ -352,7 +359,7 @@ export default Plugin.define({
         {
           id: "opencode-auto-title.menu",
           title: "自动标题：设置与预览",
-          description: "切换本地 / 自定义模型、配置模型 URL 与思考强度，并预览分段标题",
+          description: "切换本地 / 自定义模型、配置模型 URL 与推理强度，并预览分段标题",
           group: "自动标题",
           palette: true,
           slash: { name: "auto-title" },

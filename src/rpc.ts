@@ -12,11 +12,10 @@ const customSchema = {
   type: "object",
   properties: {
     url: { type: "string" },
-    apiKey: { type: "string" },
     model: { type: "string" },
     reasoningEffort: { type: "string", enum: ["off", "low", "medium", "high"] },
   },
-  required: ["url", "apiKey", "model", "reasoningEffort"],
+  required: ["url", "model", "reasoningEffort"],
   additionalProperties: false,
 } as const
 
@@ -37,6 +36,13 @@ const optionsOutputSchema = {
   type: "object",
   properties: { options: optionsSchema },
   required: ["options"],
+  additionalProperties: false,
+} as const
+
+const apiKeyStateSchema = {
+  type: "object",
+  properties: { apiKeySet: { type: "boolean" } },
+  required: ["apiKeySet"],
   additionalProperties: false,
 } as const
 
@@ -96,10 +102,20 @@ export const AutoTitleRpc = Rpc.define({
         properties: {
           options: optionsSchema,
           saved: { type: "boolean" },
+          apiKeySet: { type: "boolean" },
         },
-        required: ["options", "saved"],
+        required: ["options", "saved", "apiKeySet"],
         additionalProperties: false,
       },
+    },
+    setApiKey: {
+      input: {
+        type: "object",
+        properties: { apiKey: { type: "string", maxLength: 2560 } },
+        required: ["apiKey"],
+        additionalProperties: false,
+      },
+      output: apiKeyStateSchema,
     },
     updateConfig: {
       input: {
@@ -182,6 +198,7 @@ export const AutoTitleRpc = Rpc.define({
         type: "object",
         properties: {
           limit: { type: "integer", minimum: 1, maximum: 50 },
+          offset: { type: "integer", minimum: 0 },
         },
         additionalProperties: false,
       },
@@ -192,8 +209,11 @@ export const AutoTitleRpc = Rpc.define({
             type: "array",
             items: decisionItemSchema,
           },
+          total: { type: "integer", minimum: 0 },
+          offset: { type: "integer", minimum: 0 },
+          hasMore: { type: "boolean" },
         },
-        required: ["decisions"],
+        required: ["decisions", "total", "offset", "hasMore"],
         additionalProperties: false,
       },
     },

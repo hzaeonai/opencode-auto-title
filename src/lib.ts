@@ -24,7 +24,6 @@ export const TITLE_CATEGORIES: readonly TitleCategory[] = [
 
 export interface CustomModelConfig {
   url: string
-  apiKey: string
   model: string
   reasoningEffort: ReasoningEffort
 }
@@ -39,7 +38,6 @@ export interface Options {
 
 const DEFAULT_CUSTOM: CustomModelConfig = {
   url: "",
-  apiKey: "",
   model: "",
   reasoningEffort: "off",
 }
@@ -69,7 +67,6 @@ export function normalizeOptions(raw: unknown): Options {
     autoUpdate: typeof input.autoUpdate === "boolean" ? input.autoUpdate : DEFAULT_OPTIONS.autoUpdate,
     custom: {
       url: textField(rawCustom.url),
-      apiKey: textField(rawCustom.apiKey),
       model: textField(rawCustom.model),
       reasoningEffort:
         effort === "low" || effort === "medium" || effort === "high" || effort === "off" ? effort : "off",
@@ -537,6 +534,22 @@ export function splitSegmentedTitle(title: string): Omit<FormattedTitle, "before
   }
 }
 
+export const API_KEY_MAX_LENGTH = 2560
+
+/** Never send a configured API key over plaintext HTTP to a non-loopback host. */
+export function apiKeyAllowedForUrl(rawUrl: string): boolean {
+  let url: URL
+  try {
+    url = new URL(rawUrl.trim())
+  } catch {
+    return false
+  }
+  if (url.protocol === "https:") return true
+  if (url.protocol !== "http:") return false
+  const host = url.hostname.toLowerCase()
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "[::1]" || host.startsWith("127.")
+}
+
 /**
  * Zero-cost local formatting preview: no model call, no session write.
  */
@@ -562,7 +575,7 @@ export interface TitleDecision {
   readonly reason: string
 }
 
-export const DECISION_LIMIT = 20
+export const DECISION_LIMIT = 200
 
 function decisionText(value: unknown, limit: number): string {
   return typeof value === "string" ? Array.from(value.trim()).slice(0, limit).join("") : ""

@@ -1,7 +1,9 @@
 import { Plugin } from "@opencode/plugin"
 import {
+  API_KEY_MAX_LENGTH,
   DECISION_LIMIT,
   TITLE_MAX_LENGTH,
+  apiKeyAllowedForUrl,
   appendDecision,
   buildCustomTitleUserPrompt,
   buildNativeTitlePrompt,
@@ -65,7 +67,11 @@ function customReady(custom: CustomModelConfig): boolean {
 function customEndpointCandidates(raw: string): string[] {
   let base = raw.trim()
   if (!base) return []
-  if (!/^https?:\/\//i.test(base)) base = `http://${base}`
+  if (!/^https?:\/\//i.test(base)) {
+    const host = base.split("/")[0]?.split(":")[0]?.toLowerCase() ?? ""
+    const loopback = host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1"
+    base = `${loopback ? "http" : "https"}://${base}`
+  }
   base = base.replace(/\/+$/g, "")
   if (/\/chat\/completions$/i.test(base)) return [base]
   const candidates = [`${base}/chat/completions`]
@@ -107,6 +113,7 @@ function extractCustomText(payload: unknown): string {
 
 async function requestCustomTitle(
   custom: CustomModelConfig,
+  apiKey: string,
   userPrompt: string,
   timeoutMs: number = 20_000,
 ): Promise<string> {
@@ -123,11 +130,14 @@ async function requestCustomTitle(
   }
   if (custom.reasoningEffort !== "off") body.reasoning_effort = custom.reasoningEffort
   const headers: Record<string, string> = { "content-type": "application/json" }
-  if (custom.apiKey) headers.authorization = `Bearer ${custom.apiKey}`
+  if (apiKey) headers.authorization = `Bearer ${apiKey}`
 
   let lastError: unknown
   for (let index = 0; index < candidates.length; index += 1) {
     const endpoint = candidates[index]!
+    if (apiKey && !apiKeyAllowedForUrl(endpoint)) {
+      throw new Error("API Key 仅通过 HTTPS 或本机回环地址发送")
+    }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
@@ -136,6 +146,7 @@ async function requestCustomTitle(
         headers,
         body: JSON.stringify(body),
         signal: controller.signal,
+        redirect: "error",
       })
       const text = await response.text()
       if (!response.ok) {
@@ -171,22 +182,16 @@ async function requestCustomTitle(
   throw lastError ?? new Error("无法连接自定义模型")
 }
 
-function redactedOptions(options: Options): Options {
-  return {
-    ...options,
-    custom: {
-      ...options.custom,
-      apiKey: options.custom.apiKey ? "***" : "",
-    },
-  }
-}
-
 export default Plugin.define({
   id: "opencode-auto-title",
   async setup(ctx) {
     const baseOptions: Options = normalizeOptions(ctx.options)
     let options: Options = baseOptions
     let savedSettings = false
+    let runtimeApiKey = ""
+    const envApiKey = () => (process.env.OPENCODE_AUTO_TITLE_API_KEY ?? "").trim()
+    const activeApiKey = () => runtimeApiKey || envApiKey()
+    const hasApiKey = () => activeApiKey().length > 0
 
     const disposedRef = { value: false }
     const log = (...parts: unknown[]) => {
@@ -199,7 +204,24 @@ export default Plugin.define({
     const readStoredOptions = async (): Promise<Options | undefined> => {
       try {
         const stored = await ctx.storage.get(SETTINGS_STORAGE_KEY)
-        if (stored && typeof stored === "object" && !Array.isArray(stored)) return normalizeOptions(stored)
+        if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+          const raw = stored as Record<string, unknown>
+          const rawCustom =
+            raw.custom && typeof raw.custom === "object" && !Array.isArray(raw.custom)
+              ? (raw.custom as Record<string, unknown>)
+              : {}
+          const legacyKey = typeof rawCustom.apiKey === "string" ? rawCustom.apiKey.trim() : ""
+          const normalized = normalizeOptions(raw)
+          if (legacyKey) {
+            if (!runtimeApiKey) runtimeApiKey = legacyKey
+            try {
+              await ctx.storage.set(SETTINGS_STORAGE_KEY, { ...normalized } as never)
+            } catch (error) {
+              logError("failed to remove legacy plaintext key:", errorMessage(error))
+            }
+          }
+          return normalized
+        }
       } catch (error) {
         logError("failed to read saved settings:", errorMessage(error))
       }
@@ -501,6 +523,7 @@ export default Plugin.define({
         try {
           const raw = await requestCustomTitle(
             config.custom,
+            activeApiKey(),
             buildCustomTitleUserPrompt({
               firstUserText: summary.firstUserText || summary.recentText,
               currentTitle: current,
@@ -588,6 +611,7 @@ export default Plugin.define({
         try {
           const raw = await requestCustomTitle(
             config.custom,
+            activeApiKey(),
             buildCustomTitleUserPrompt({ firstUserText: rawSource }),
           )
           const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH)
@@ -630,9 +654,10 @@ export default Plugin.define({
     }
 
     const persistOptions = async (next: Options, persist: boolean): Promise<void> => {
-      if (persist) await ctx.storage.set(SETTINGS_STORAGE_KEY, { ...next } as never)
+      const sanitized = normalizeOptions(next)
+      if (persist) await ctx.storage.set(SETTINGS_STORAGE_KEY, { ...sanitized } as never)
       else await ctx.storage.remove(SETTINGS_STORAGE_KEY)
-      options = next
+      options = sanitized
       savedSettings = persist
     }
 
@@ -641,18 +666,27 @@ export default Plugin.define({
         const stored = await readStoredOptions()
         options = stored ?? baseOptions
         savedSettings = Boolean(stored)
-        return { options, saved: savedSettings }
+        return { options, saved: savedSettings, apiKeySet: hasApiKey() }
       },
       updateConfig: async (input: any) => {
         const next = normalizeOptions(input?.options)
         await persistOptions(next, true)
-        log("settings updated", JSON.stringify(redactedOptions(next)))
+        log("settings updated", JSON.stringify(next))
         return { options }
       },
       resetConfig: async () => {
+        runtimeApiKey = ""
         await persistOptions(baseOptions, false)
         log("settings reset to config")
         return { options }
+      },
+      setApiKey: async (input: any) => {
+        const raw = typeof input?.apiKey === "string" ? input.apiKey.trim() : ""
+        if (raw && (raw.length > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(raw))) {
+          throw new Error("API Key 格式无效")
+        }
+        runtimeApiKey = raw
+        return { apiKeySet: hasApiKey() }
       },
       previewTitle: async (input: any) => {
         const text = typeof input?.text === "string" ? input.text.trim() : ""
@@ -681,6 +715,7 @@ export default Plugin.define({
           try {
             const raw = await requestCustomTitle(
               config.custom,
+              activeApiKey(),
               buildCustomTitleUserPrompt({ firstUserText: text }),
             )
             const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH)
@@ -743,6 +778,7 @@ export default Plugin.define({
           try {
             const raw = await requestCustomTitle(
               config.custom,
+              activeApiKey(),
               buildCustomTitleUserPrompt({
                 firstUserText: rawSource || current,
                 currentTitle: current || undefined,
@@ -889,10 +925,13 @@ export default Plugin.define({
         return { sessions: sessions.slice(0, limit) }
       },
       listDecisions: async (input: any) => {
-        const requested = typeof input?.limit === "number" && Number.isFinite(input.limit) ? input.limit : DECISION_LIMIT
+        const requested = typeof input?.limit === "number" && Number.isFinite(input.limit) ? input.limit : 20
         const limit = Math.min(50, Math.max(1, Math.round(requested)))
+        const requestedOffset = typeof input?.offset === "number" && Number.isFinite(input.offset) ? input.offset : 0
+        const offset = Math.max(0, Math.round(requestedOffset))
         const items = await loadDecisions()
-        return { decisions: items.slice(0, limit) }
+        const page = items.slice(offset, offset + limit)
+        return { decisions: page, total: items.length, offset, hasMore: offset + page.length < items.length }
       },
     }
 
@@ -931,6 +970,7 @@ export default Plugin.define({
             if (!source) throw new Error("没有可用于标题的消息文本")
             const raw = await requestCustomTitle(
               config.custom,
+              activeApiKey(),
               buildCustomTitleUserPrompt({ firstUserText: source }),
             )
             const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH)

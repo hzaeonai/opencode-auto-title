@@ -32,11 +32,12 @@ const EFFORT_OPTIONS: ReadonlyArray<{ value: ReasoningEffort; label: string }> =
 
 const MODE_TRIGGER_KEY = "auto-title-mode-trigger"
 const EFFORT_TRIGGER_KEY = "auto-title-effort-trigger"
-const DECISION_FETCH_LIMIT = 20
+const DECISION_PAGE_SIZE = 5
+const API_KEY_SECRET = "custom_model_api_key"
+const API_KEY_MAX_LENGTH = 2560
 
 interface CustomConfig {
   url: string
-  apiKey: string
   model: string
   reasoningEffort: ReasoningEffort
 }
@@ -52,6 +53,7 @@ interface Options {
 interface ConfigResponse {
   options: Options
   saved: boolean
+  apiKeySet: boolean
 }
 
 interface PreviewPayload {
@@ -86,7 +88,7 @@ const DEFAULT_OPTIONS: Options = {
   enabled: true,
   includeChildren: true,
   autoUpdate: true,
-  custom: { url: "", apiKey: "", model: "", reasoningEffort: "off" },
+  custom: { url: "", model: "", reasoningEffort: "off" },
 }
 
 function errorText(error: unknown): string {
@@ -107,7 +109,6 @@ function normalizeOptions(value: Options | undefined): Options {
     autoUpdate: input.autoUpdate !== false,
     custom: {
       url: typeof custom.url === "string" ? custom.url : "",
-      apiKey: typeof custom.apiKey === "string" ? custom.apiKey : "",
       model: typeof custom.model === "string" ? custom.model : "",
       reasoningEffort: normalizeEffort(custom.reasoningEffort),
     },
@@ -139,6 +140,7 @@ export default plugin.defineWindow((ctx) => {
   const Layout = ctx.GetService("Layout")
   const Tabs = ctx.GetService("Tabs")
   const Menu = ctx.GetService("Menu")
+  const Secrets = ctx.GetService("Secrets")
   const changed = ctx.CreateSignal()
 
   let status: "loading" | "ready" | "error" = "loading"
@@ -151,10 +153,15 @@ export default plugin.defineWindow((ctx) => {
   let savedSnapshot: Options = normalizeOptions(DEFAULT_OPTIONS)
 
   let decisions: DecisionRow[] = []
+  let decisionTotal = 0
+  let decisionPage = 0
   let decisionsLoading = false
   let decisionsError = ""
   let previewOpen = false
   let decisionsOpen = false
+  let apiKeySet = false
+  let keychainAvailable = false
+  let keychainKeySet = false
 
   let preview: PreviewPayload | undefined
   let previewLoading = false
@@ -193,7 +200,6 @@ export default plugin.defineWindow((ctx) => {
     draft = normalizeOptions(next)
     savedSnapshot = normalizeOptions(next)
     setEditor(urlEditor, next.custom.url)
-    setEditor(apiKeyEditor, next.custom.apiKey)
     setEditor(modelEditor, next.custom.model)
   }
 
@@ -204,24 +210,79 @@ export default plugin.defineWindow((ctx) => {
     autoUpdate: draft.autoUpdate,
     custom: {
       url: urlEditor.Text().trim(),
-      apiKey: apiKeyEditor.Text().trim(),
       model: modelEditor.Text().trim(),
       reasoningEffort: draft.custom.reasoningEffort,
     },
   })
 
-  const loadDecisions = async () => {
-    if (!Server.IsLive()) return
+  const syncKeychainKey = async () => {
+    let available = false
+    try {
+      available = Boolean(Secrets.Available())
+    } catch {
+      available = false
+    }
+    keychainAvailable = available
+    if (!available) {
+      keychainKeySet = false
+      changed.Fire()
+      return
+    }
+    try {
+      const secret = await Secrets.GetAsync(API_KEY_SECRET)
+      const key = typeof secret === "string" ? secret.trim() : ""
+      if (!key) {
+        keychainKeySet = false
+        changed.Fire()
+        return
+      }
+      const res = await rpc<{ apiKeySet: boolean }>("setApiKey", { apiKey: key })
+      if (!res.ok || !res.json) {
+        keychainKeySet = true
+        actionError = res.error ?? "系统钥匙串中的 API Key 未能同步到服务端。"
+        changed.Fire()
+        return
+      }
+      keychainKeySet = true
+      apiKeySet = res.json.apiKeySet === true
+    } catch {
+      keychainKeySet = false
+      actionError = "无法读取系统钥匙串中的 API Key。"
+    } finally {
+      changed.Fire()
+    }
+  }
+
+  const loadDecisions = async (page: number = decisionPage) => {
+    if (!Server.IsLive() || decisionsLoading) return
+    let target = Math.max(0, Math.floor(page))
+    if (decisionTotal > 0) {
+      target = Math.min(target, Math.max(0, Math.ceil(decisionTotal / DECISION_PAGE_SIZE) - 1))
+    }
     decisionsLoading = true
     decisionsError = ""
     changed.Fire()
     try {
-      const res = await rpc<{ decisions: DecisionRow[] }>("listDecisions", { limit: DECISION_FETCH_LIMIT })
+      const res = await rpc<{ decisions: DecisionRow[]; total: number; offset: number; hasMore: boolean }>("listDecisions", {
+        limit: DECISION_PAGE_SIZE,
+        offset: target * DECISION_PAGE_SIZE,
+      })
       if (!res.ok || !res.json) {
         decisionsError = res.error ?? `请求失败（HTTP ${res.status}）`
       } else {
-        decisions = Array.isArray(res.json.decisions) ? res.json.decisions : []
-        decisionsError = ""
+        const total = typeof res.json.total === "number" && res.json.total >= 0 ? Math.floor(res.json.total) : 0
+        const lastPage = Math.max(0, Math.ceil(total / DECISION_PAGE_SIZE) - 1)
+        if (total === 0 || target <= lastPage) {
+          decisions = Array.isArray(res.json.decisions) ? res.json.decisions : []
+          decisionTotal = total
+          decisionPage = target
+          decisionsError = ""
+        } else {
+          decisions = []
+          decisionTotal = total
+          decisionPage = lastPage
+          decisionsError = ""
+        }
       }
     } catch (error) {
       decisionsError = errorText(error)
@@ -248,7 +309,9 @@ export default plugin.defineWindow((ctx) => {
         throw new Error(res.error ?? `RPC 请求失败（HTTP ${res.status}）`)
       }
       saved = res.json.saved === true
+      apiKeySet = res.json.apiKeySet === true
       applyOptions(res.json.options)
+      await syncKeychainKey()
       status = "ready"
       changed.Fire()
       await loadDecisions()
@@ -262,6 +325,7 @@ export default plugin.defineWindow((ctx) => {
   const save = async () => {
     if (saving || resetting || !Server.IsLive()) return
     const next = formOptions()
+    const typedKey = apiKeyEditor.Text().trim()
     if (next.mode === "custom") {
       if (!next.custom.url) {
         actionError = "自定义模式需要填写模型 URL。"
@@ -272,6 +336,20 @@ export default plugin.defineWindow((ctx) => {
       if (!next.custom.model) {
         actionError = "自定义模式需要填写模型 ID。"
         Toast.Error("无法保存", actionError)
+        changed.Fire()
+        return
+      }
+    }
+    if (typedKey) {
+      if (!keychainAvailable) {
+        actionError = "系统钥匙串不可用；请使用环境变量 OPENCODE_AUTO_TITLE_API_KEY。"
+        Toast.Error("无法保存 API Key", actionError)
+        changed.Fire()
+        return
+      }
+      if (typedKey.length > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(typedKey)) {
+        actionError = "API Key 格式无效。"
+        Toast.Error("无法保存 API Key", actionError)
         changed.Fire()
         return
       }
@@ -287,7 +365,30 @@ export default plugin.defineWindow((ctx) => {
       applyOptions(res.json.options)
       saved = true
       preview = undefined
-      Toast.Success("设置已保存", next.mode === "custom" ? "自定义模型模式已生效。" : "本地模式已生效。")
+      let savedKey = false
+      if (typedKey) {
+        try {
+          const stored = await Secrets.SetAsync(API_KEY_SECRET, typedKey)
+          if (!stored) throw new Error("无法写入系统钥匙串。")
+          const keyRes = await rpc<{ apiKeySet: boolean }>("setApiKey", { apiKey: typedKey })
+          if (!keyRes.ok || !keyRes.json) {
+            throw new Error(keyRes.error ?? "API Key 未能应用到服务端。")
+          }
+          keychainKeySet = true
+          apiKeySet = keyRes.json.apiKeySet === true
+          apiKeyEditor.SetText("")
+          savedKey = true
+        } catch (error) {
+          actionError = `设置已保存，但 API Key 未保存：${errorText(error)}`
+          Toast.Error("API Key 保存失败", actionError)
+          await loadDecisions()
+          return
+        }
+      }
+      Toast.Success(
+        "设置已保存",
+        savedKey ? "API Key 已存入系统钥匙串。" : next.mode === "custom" ? "自定义模型模式已生效。" : "本地模式已生效。",
+      )
       await loadDecisions()
     } catch (error) {
       actionError = errorText(error)
@@ -311,7 +412,33 @@ export default plugin.defineWindow((ctx) => {
       applyOptions(res.json.options)
       saved = false
       preview = undefined
-      Toast.Info("已恢复配置文件设置", "界面保存的覆盖值已移除。")
+      let cleanupError = ""
+      try {
+        const keyRes = await rpc<{ apiKeySet: boolean }>("setApiKey", { apiKey: "" })
+        if (!keyRes.ok || !keyRes.json) cleanupError = keyRes.error ?? "无法清除服务端 API Key。"
+        else apiKeySet = keyRes.json.apiKeySet === true
+      } catch (error) {
+        cleanupError = errorText(error)
+      }
+      const hadStoredKey = keychainKeySet
+      try {
+        if (keychainAvailable) {
+          const deleted = await Secrets.DeleteAsync(API_KEY_SECRET)
+          if (hadStoredKey && !deleted) cleanupError ||= "无法从系统钥匙串删除 API Key。"
+        } else if (hadStoredKey) {
+          cleanupError ||= "系统钥匙串不可用。"
+        }
+      } catch (error) {
+        cleanupError ||= errorText(error)
+      }
+      keychainKeySet = false
+      apiKeyEditor.SetText("")
+      if (cleanupError) {
+        actionError = `设置已恢复，但 API Key 清理失败：${cleanupError}`
+        Toast.Error("API Key 清理失败", actionError)
+      } else {
+        Toast.Info("已恢复默认设置", "配置覆盖与已保存的 API Key 已移除。")
+      }
       await loadDecisions()
     } catch (error) {
       actionError = errorText(error)
@@ -560,6 +687,49 @@ export default plugin.defineWindow((ctx) => {
         )
       }
     }
+    if (!decisionsError && decisions.length > 0 && decisionTotal > DECISION_PAGE_SIZE) {
+      const totalPages = Math.max(1, Math.ceil(decisionTotal / DECISION_PAGE_SIZE))
+      const page = Math.min(decisionPage, totalPages - 1)
+      const start = page * DECISION_PAGE_SIZE + 1
+      const end = Math.min(decisionTotal, (page + 1) * DECISION_PAGE_SIZE)
+      decisionRows.push(
+        ui.settingsRow(
+          {
+            id: "decisions-pager",
+            title: `第 ${page + 1} / ${totalPages} 页`,
+            description: `第 ${start}–${end} 条，共 ${decisionTotal} 条`,
+          },
+          ui.row({ gap: 8, align: "center" }, [
+            ui.button({
+              key: "decisions-prev",
+              text: "上一页",
+              variant: "neutral",
+              size: "small",
+              disabled: decisionsLoading || page <= 0,
+              onPress: view.Handler(() => loadDecisions(page - 1)),
+            }),
+            ui.button({
+              key: "decisions-next",
+              text: "下一页",
+              variant: "neutral",
+              size: "small",
+              disabled: decisionsLoading || page >= totalPages - 1,
+              onPress: view.Handler(() => loadDecisions(page + 1)),
+            }),
+            ui.button({
+              key: "decisions-refresh",
+              text: "刷新",
+              variant: "neutral",
+              size: "small",
+              icon: "refresh",
+              loading: decisionsLoading,
+              disabled: decisionsLoading,
+              onPress: view.Handler(() => loadDecisions(decisionPage)),
+            }),
+          ]),
+        ),
+      )
+    }
 
     const settingsPanel = ui.col({ w: "full", gap: 16 }, [
       ui.settingsList({}, [
@@ -651,15 +821,23 @@ export default plugin.defineWindow((ctx) => {
                 {
                   id: "custom-key",
                   title: "API Key",
-                  description: "可选，仅保存在本机。",
+                  description: keychainAvailable
+                    ? "可选；存入系统钥匙串，不写入插件存储或日志。"
+                    : "可选；系统钥匙串不可用，请用环境变量 OPENCODE_AUTO_TITLE_API_KEY。",
                 },
                 ui.field({
                   editor: apiKeyEditor,
                   label: "API Key",
-                  placeholder: "sk-…（本地服务可留空）",
+                  placeholder: keychainKeySet
+                    ? "已存入钥匙串，留空保持不变"
+                    : apiKeySet
+                      ? "已配置，留空保持不变"
+                      : keychainAvailable
+                        ? "sk-…（保存后写入系统钥匙串）"
+                        : "请使用环境变量",
                   secure: true,
                   w: 320,
-                  disabled: busy,
+                  disabled: busy || !keychainAvailable,
                   clearable: apiKeyEditor.Text().length > 0,
                 }),
               ),

@@ -2,10 +2,12 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  API_KEY_MAX_LENGTH,
   DECISION_LIMIT,
   DEFAULT_OPTIONS,
   TITLE_CATEGORIES,
   TITLE_MAX_LENGTH,
+  apiKeyAllowedForUrl,
   appendDecision,
   buildCustomTitleUserPrompt,
   buildNativeTitlePrompt,
@@ -27,7 +29,7 @@ test("normalizeOptions defaults to local mode and normalizes custom model fields
     enabled: true,
     includeChildren: true,
     autoUpdate: true,
-    custom: { url: "", apiKey: "", model: "", reasoningEffort: "off" },
+    custom: { url: "", model: "", reasoningEffort: "off" },
   })
   assert.deepEqual(
     normalizeOptions({
@@ -52,7 +54,6 @@ test("normalizeOptions defaults to local mode and normalizes custom model fields
       autoUpdate: false,
       custom: {
         url: "https://api.openai.com/v1",
-        apiKey: "sk-test",
         model: "gpt-5.4",
         reasoningEffort: "high",
       },
@@ -63,7 +64,7 @@ test("normalizeOptions defaults to local mode and normalizes custom model fields
     enabled: true,
     includeChildren: true,
     autoUpdate: true,
-    custom: { url: "", apiKey: "", model: "", reasoningEffort: "off" },
+    custom: { url: "", model: "", reasoningEffort: "off" },
   })
 })
 
@@ -274,6 +275,18 @@ test("formatTitlePreview is local and returns structured segments", () => {
     subject: "本月进展",
     goal: "汇报材料",
   })
+})
+
+test("API keys are only allowed over HTTPS or loopback HTTP", () => {
+  assert.equal(API_KEY_MAX_LENGTH, 2560)
+  assert.equal(apiKeyAllowedForUrl("https://api.openai.com/v1/chat/completions"), true)
+  assert.equal(apiKeyAllowedForUrl("http://localhost:11434/v1/chat/completions"), true)
+  assert.equal(apiKeyAllowedForUrl("http://127.0.0.1:8080/v1/chat/completions"), true)
+  assert.equal(apiKeyAllowedForUrl("http://127.2.3.4/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://[::1]:8080/v1"), true)
+  assert.equal(apiKeyAllowedForUrl("http://api.example.com/v1/chat/completions"), false)
+  assert.equal(apiKeyAllowedForUrl("ftp://localhost/v1"), false)
+  assert.equal(apiKeyAllowedForUrl("not a url"), false)
 })
 
 test("title decisions restore only valid records and keep newest history capped", () => {
