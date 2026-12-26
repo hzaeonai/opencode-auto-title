@@ -59,6 +59,33 @@ const sessionItemSchema = {
   additionalProperties: false,
 } as const
 
+const decisionActionSchema = {
+  type: "string",
+  enum: ["renamed", "kept", "failed"],
+} as const
+
+const decisionModeSchema = {
+  type: "string",
+  enum: ["local", "custom"],
+} as const
+
+const decisionItemSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    time: { type: "integer", minimum: 0 },
+    sessionID: { type: "string" },
+    previousTitle: { type: "string" },
+    title: { type: "string" },
+    action: decisionActionSchema,
+    mode: decisionModeSchema,
+    model: { type: "string" },
+    reason: { type: "string" },
+  },
+  required: ["id", "time", "sessionID", "previousTitle", "title", "action", "mode", "model", "reason"],
+  additionalProperties: false,
+} as const
+
 export const AutoTitleRpc = Rpc.define({
   id: AUTO_TITLE_RPC_ID,
   methods: {
@@ -147,6 +174,26 @@ export const AutoTitleRpc = Rpc.define({
           },
         },
         required: ["sessions"],
+        additionalProperties: false,
+      },
+    },
+    listDecisions: {
+      input: {
+        type: "object",
+        properties: {
+          limit: { type: "integer", minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          decisions: {
+            type: "array",
+            items: decisionItemSchema,
+          },
+        },
+        required: ["decisions"],
         additionalProperties: false,
       },
     },

@@ -547,3 +547,71 @@ export function formatTitlePreview(text: string, maxLength: number = TITLE_MAX_L
   if (parsed.kind !== "title") return undefined
   return { before, ...splitSegmentedTitle(parsed.value) }
 }
+
+export type DecisionAction = "renamed" | "kept" | "failed"
+
+export interface TitleDecision {
+  readonly id: string
+  readonly time: number
+  readonly sessionID: string
+  readonly previousTitle: string
+  readonly title: string
+  readonly action: DecisionAction
+  readonly mode: TitleMode
+  readonly model: string
+  readonly reason: string
+}
+
+export const DECISION_LIMIT = 20
+
+function decisionText(value: unknown, limit: number): string {
+  return typeof value === "string" ? Array.from(value.trim()).slice(0, limit).join("") : ""
+}
+
+/** Restore only well-formed decision records from plugin storage. */
+export function normalizeDecisions(value: unknown): TitleDecision[] {
+  if (!Array.isArray(value)) return []
+  const valid: TitleDecision[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!item || typeof item !== "object" || valid.length >= DECISION_LIMIT) break
+    const raw = item as Record<string, unknown>
+    const id = decisionText(raw.id, 80)
+    const time = typeof raw.time === "number" && Number.isFinite(raw.time) && raw.time >= 0 ? Math.round(raw.time) : 0
+    const sessionID = decisionText(raw.sessionID, 120)
+    const action = raw.action
+    const mode = raw.mode
+    if (
+      !id ||
+      seen.has(id) ||
+      !time ||
+      !sessionID ||
+      (action !== "renamed" && action !== "kept" && action !== "failed") ||
+      (mode !== "local" && mode !== "custom")
+    ) {
+      continue
+    }
+    seen.add(id)
+    valid.push({
+      id,
+      time,
+      sessionID,
+      previousTitle: decisionText(raw.previousTitle, 200),
+      title: decisionText(raw.title, 200),
+      action,
+      mode,
+      model: decisionText(raw.model, 120),
+      reason: decisionText(raw.reason, 180),
+    })
+  }
+  return valid
+}
+
+/** Keep newest decisions first and cap persisted history. */
+export function appendDecision(
+  list: readonly TitleDecision[],
+  decision: TitleDecision,
+  limit: number = DECISION_LIMIT,
+): TitleDecision[] {
+  return [decision, ...list.filter((item) => item.id !== decision.id)].slice(0, Math.max(1, limit))
+}

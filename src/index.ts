@@ -1,18 +1,23 @@
 import { Plugin } from "@opencode/plugin"
 import {
+  DECISION_LIMIT,
   TITLE_MAX_LENGTH,
+  appendDecision,
   buildCustomTitleUserPrompt,
   buildNativeTitlePrompt,
   cleanPromptText,
   clipText,
   formatTitlePreview,
   isUntitledTitle,
+  normalizeDecisions,
   normalizeOptions,
   parseSegmentedTitleResponse,
   splitSegmentedTitle,
   summarizeConversation,
   type CustomModelConfig,
   type Options,
+  type TitleDecision,
+  type TitleMode,
 } from "./lib.ts"
 import { AutoTitleRpc } from "./rpc.ts"
 
@@ -25,6 +30,7 @@ interface SessionState {
 }
 
 const SETTINGS_STORAGE_KEY = "settings:v2"
+const DECISIONS_STORAGE_KEY = "decisions:v1"
 const SESSION_STATE_PREFIX = "auto-title:v1:"
 const BUILTIN_PENDING_WINDOW_MS = 90_000
 
@@ -234,6 +240,43 @@ export default Plugin.define({
     const states = new Map<string, SessionState | null>()
     const persistChains = new Map<string, Promise<void>>()
 
+    let decisionCache: TitleDecision[] | undefined
+    let decisionSeq = 0
+    let decisionWrites: Promise<void> = Promise.resolve()
+
+    const loadDecisions = async (): Promise<TitleDecision[]> => {
+      if (decisionCache) return decisionCache
+      try {
+        decisionCache = normalizeDecisions(await ctx.storage.get(DECISIONS_STORAGE_KEY))
+      } catch (error) {
+        logError("storage.get decisions failed", errorMessage(error))
+        decisionCache = []
+      }
+      return decisionCache
+    }
+
+    const recordDecision = async (input: Omit<TitleDecision, "id" | "time"> & { time?: number }): Promise<void> => {
+      const list = await loadDecisions()
+      const time = input.time ?? Date.now()
+      const decision: TitleDecision = {
+        ...input,
+        id: `${time.toString(36)}-${(decisionSeq += 1).toString(36)}`,
+        time,
+      }
+      const next = appendDecision(list, decision, DECISION_LIMIT)
+      decisionCache = next
+      decisionWrites = decisionWrites
+        .catch(() => undefined)
+        .then(async () => {
+          try {
+            await ctx.storage.set(DECISIONS_STORAGE_KEY, next as never)
+          } catch (error) {
+            logError("storage.set decisions failed", errorMessage(error))
+          }
+        })
+      await decisionWrites
+    }
+
     const loadState = async (sessionID: string): Promise<SessionState | undefined> => {
       if (states.has(sessionID)) return states.get(sessionID) ?? undefined
       let raw: unknown
@@ -315,6 +358,7 @@ export default Plugin.define({
     const pendingNativeTitle = new Map<string, number>()
     const pendingUserCount = new Map<string, number>()
     const pendingLocalUpdate = new Map<string, { title: string; userCount?: number }>()
+    const pendingNativeDecision = new Map<string, { mode: TitleMode; model: string; reason: string }>()
 
     const applyLocalTitle = async (
       sessionID: string,
@@ -357,6 +401,7 @@ export default Plugin.define({
         pendingNativeTitle.delete(sessionID)
         pendingUserCount.delete(sessionID)
         pendingLocalUpdate.delete(sessionID)
+        pendingNativeDecision.delete(sessionID)
         if (state) {
           saveState(sessionID, {
             manual: false,
@@ -378,6 +423,8 @@ export default Plugin.define({
       const nativeAt = pendingNativeTitle.get(sessionID)
       if (nativeAt !== undefined) {
         pendingNativeTitle.delete(sessionID)
+        const nativeDecision = pendingNativeDecision.get(sessionID)
+        pendingNativeDecision.delete(sessionID)
         const userCount = pendingUserCount.get(sessionID)
         pendingUserCount.delete(sessionID)
         if (now - nativeAt <= BUILTIN_PENDING_WINDOW_MS) {
@@ -385,10 +432,28 @@ export default Plugin.define({
           if (parsed.kind === "title") {
             if (parsed.value === clean) {
               markAuto(sessionID, clean, state, userCount)
+              await recordDecision({
+                sessionID,
+                previousTitle: state?.autoTitle && state.autoTitle !== clean ? state.autoTitle : "",
+                title: clean,
+                action: "renamed",
+                mode: nativeDecision?.mode ?? "local",
+                model: nativeDecision?.model ?? "",
+                reason: nativeDecision?.reason ?? "首次命名 · 原生 title 调用",
+              })
               return
             }
             const updated = await applyLocalTitle(sessionID, parsed.value, clean, userCount)
             if (updated) {
+              await recordDecision({
+                sessionID,
+                previousTitle: clean,
+                title: parsed.value,
+                action: "renamed",
+                mode: nativeDecision?.mode ?? "local",
+                model: nativeDecision?.model ?? "",
+                reason: "规范化原生标题 · 修正格式",
+              })
               log("normalized-native-title", sessionID, JSON.stringify({ from: clean, to: parsed.value }))
               return
             }
@@ -423,7 +488,12 @@ export default Plugin.define({
           return
         }
         const nativeAt = pendingNativeTitle.get(sessionID)
-        if (nativeAt !== undefined && Date.now() - nativeAt <= BUILTIN_PENDING_WINDOW_MS) return
+        if (nativeAt !== undefined) {
+          if (Date.now() - nativeAt <= BUILTIN_PENDING_WINDOW_MS) return
+          pendingNativeTitle.delete(sessionID)
+          pendingUserCount.delete(sessionID)
+          pendingNativeDecision.delete(sessionID)
+        }
         const summary = summarizeConversation(await fetchMessages(sessionID))
         if (!summary.hasText) return
         const count = Math.max(1, summary.userCount)
@@ -440,14 +510,56 @@ export default Plugin.define({
           const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH, { allowKeep: true })
           if (parsed.kind === "keep" || (parsed.kind === "title" && parsed.value === current)) {
             markAuto(sessionID, current, state, count)
+            await recordDecision({
+              sessionID,
+              previousTitle: current,
+              title: current,
+              action: "kept",
+              mode: "custom",
+              model: config.custom.model,
+              reason:
+                parsed.kind === "title"
+                  ? "任务结束评估 · 模型返回相同标题"
+                  : "任务结束评估 · 模型选择保持",
+            })
             log("auto-update keep", sessionID, JSON.stringify(current))
             return
           }
           if (parsed.kind === "title") {
             const updated = await applyLocalTitle(sessionID, parsed.value, current, count)
-            if (updated) log("auto-update title", sessionID, JSON.stringify({ from: current, to: parsed.value }))
+            if (updated) {
+              await recordDecision({
+                sessionID,
+                previousTitle: current,
+                title: parsed.value,
+                action: "renamed",
+                mode: "custom",
+                model: config.custom.model,
+                reason: "任务结束评估 · 模型更新标题",
+              })
+              log("auto-update title", sessionID, JSON.stringify({ from: current, to: parsed.value }))
+            }
+            return
           }
+          await recordDecision({
+            sessionID,
+            previousTitle: current,
+            title: current,
+            action: "failed",
+            mode: "custom",
+            model: config.custom.model,
+            reason: "任务结束评估 · 返回格式无效，保持原标题",
+          })
         } catch (error) {
+          await recordDecision({
+            sessionID,
+            previousTitle: current,
+            title: current,
+            action: "failed",
+            mode: "custom",
+            model: config.custom.model,
+            reason: "任务结束评估 · 请求失败，保持原标题",
+          })
           logError("custom auto-update failed:", errorMessage(error))
         }
         return
@@ -459,6 +571,7 @@ export default Plugin.define({
         if (Date.now() - nativeAt <= BUILTIN_PENDING_WINDOW_MS) return
         pendingNativeTitle.delete(sessionID)
         pendingUserCount.delete(sessionID)
+        pendingNativeDecision.delete(sessionID)
       }
 
       const messages = await fetchMessages(sessionID)
@@ -470,6 +583,7 @@ export default Plugin.define({
 
       let title: string | undefined
       let sourceKind = "local-title"
+      let customFallback = false
       if (config.mode === "custom" && customReady(config.custom)) {
         try {
           const raw = await requestCustomTitle(
@@ -480,8 +594,11 @@ export default Plugin.define({
           if (parsed.kind === "title") {
             title = parsed.value
             sourceKind = "custom-title"
+          } else {
+            customFallback = true
           }
         } catch (error) {
+          customFallback = true
           logError("custom child title failed; using local title:", errorMessage(error))
         }
       }
@@ -491,7 +608,25 @@ export default Plugin.define({
       }
       if (!title) return
       const ok = await applyLocalTitle(sessionID, title, "", count)
-      if (ok) log(sourceKind, sessionID, JSON.stringify(title))
+      if (ok) {
+        const customTitle = sourceKind === "custom-title"
+        await recordDecision({
+          sessionID,
+          previousTitle: "",
+          title,
+          action: "renamed",
+          mode: customTitle ? "custom" : "local",
+          model: customTitle ? config.custom.model : "",
+          reason: customTitle
+            ? "首次命名 · 自定义模型"
+            : customFallback
+              ? "首次命名 · 自定义失败，回退本地规则"
+              : config.mode === "custom"
+                ? "首次命名 · 自定义未就绪，使用本地规则"
+                : "首次命名 · 本地规则",
+        })
+        log(sourceKind, sessionID, JSON.stringify(title))
+      }
     }
 
     const persistOptions = async (next: Options, persist: boolean): Promise<void> => {
@@ -598,7 +733,13 @@ export default Plugin.define({
 
         let nextTitle: string | undefined
         let keep = false
+        let decisionMode: TitleMode = "local"
+        let decisionModel = ""
+        let decisionReason = "手动规范 · 本地格式化"
         if (config.mode === "custom" && customReady(config.custom)) {
+          decisionMode = "custom"
+          decisionModel = config.custom.model
+          decisionReason = "手动规范 · 模型更新标题"
           try {
             const raw = await requestCustomTitle(
               config.custom,
@@ -609,10 +750,18 @@ export default Plugin.define({
               }),
             )
             const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH, { allowKeep: Boolean(current) })
-            if (parsed.kind === "keep") keep = true
-            else if (parsed.kind === "title") nextTitle = parsed.value
-            else throw new Error("自定义模型没有返回可用的标题")
+            if (parsed.kind === "keep") {
+              keep = true
+              decisionReason = "手动规范 · 模型选择保持"
+            } else if (parsed.kind === "title") {
+              nextTitle = parsed.value
+            } else {
+              throw new Error("自定义模型没有返回可用的标题")
+            }
           } catch (error) {
+            decisionMode = "local"
+            decisionModel = ""
+            decisionReason = "手动规范 · 自定义失败，回退本地格式化"
             logError("custom rename failed; using local format:", errorMessage(error))
           }
         }
@@ -629,11 +778,34 @@ export default Plugin.define({
         }
         if (keep) {
           markAuto(sessionID, current, state, count)
+          await recordDecision({
+            sessionID,
+            previousTitle: current,
+            title: current,
+            action: "kept",
+            mode: decisionMode,
+            model: decisionModel,
+            reason: decisionReason,
+          })
           return { action: "keep", title: current, error: "" }
         }
         if (!nextTitle) return { action: "error", title: "", error: "无法生成标题" }
         if (nextTitle === current) {
           markAuto(sessionID, current, state, count)
+          await recordDecision({
+            sessionID,
+            previousTitle: current,
+            title: current,
+            action: "kept",
+            mode: decisionMode,
+            model: decisionModel,
+            reason:
+              decisionReason === "手动规范 · 模型更新标题"
+                ? "手动规范 · 模型返回相同标题"
+                : decisionReason === "手动规范 · 本地格式化"
+                  ? "手动规范 · 标题已符合格式"
+                  : decisionReason,
+          })
           return { action: "keep", title: current, error: "" }
         }
         // Explicit user action from the GUI/TUI: hand this session to automatic management.
@@ -652,6 +824,15 @@ export default Plugin.define({
             error: "标题未更新：会话标题在生成期间发生了变化",
           }
         }
+        await recordDecision({
+          sessionID,
+          previousTitle: current,
+          title: nextTitle,
+          action: "renamed",
+          mode: decisionMode,
+          model: decisionModel,
+          reason: decisionReason,
+        })
         return { action: "title", title: nextTitle, error: "" }
       },
       listSessions: async (input: any) => {
@@ -707,6 +888,12 @@ export default Plugin.define({
         sessions.sort((left, right) => right.updatedAt - left.updatedAt)
         return { sessions: sessions.slice(0, limit) }
       },
+      listDecisions: async (input: any) => {
+        const requested = typeof input?.limit === "number" && Number.isFinite(input.limit) ? input.limit : DECISION_LIMIT
+        const limit = Math.min(50, Math.max(1, Math.round(requested)))
+        const items = await loadDecisions()
+        return { decisions: items.slice(0, limit) }
+      },
     }
 
     const registrations: Array<{ dispose: () => Promise<void> | void }> = []
@@ -721,8 +908,21 @@ export default Plugin.define({
         const session = await fetchSession(sessionID)
         if (!session || !sameLocation(session.location)) return
         pendingNativeTitle.set(sessionID, Date.now())
+        pendingNativeDecision.set(sessionID, {
+          mode: "local",
+          model: "",
+          reason:
+            config.mode === "custom"
+              ? "首次命名 · 自定义未就绪，使用原生标题"
+              : "首次命名 · 原生 title 调用",
+        })
 
         if (config.mode === "custom" && customReady(config.custom)) {
+          pendingNativeDecision.set(sessionID, {
+            mode: "custom",
+            model: config.custom.model,
+            reason: "首次命名 · 自定义模型",
+          })
           try {
             const summary = summarizeConversation(await fetchMessages(sessionID))
             pendingUserCount.set(sessionID, Math.max(1, summary.userCount))
@@ -739,6 +939,11 @@ export default Plugin.define({
             log("custom title set", sessionID, JSON.stringify(parsed.value))
           } catch (error) {
             // Leave event.system untouched so OpenCode's native title call runs as fallback.
+            pendingNativeDecision.set(sessionID, {
+              mode: "local",
+              model: "",
+              reason: "首次命名 · 自定义失败，回退原生标题",
+            })
             logError("custom title failed; falling back to native title:", errorMessage(error))
           }
           return
@@ -788,6 +993,7 @@ export default Plugin.define({
             pendingNativeTitle.delete(sessionID)
             pendingUserCount.delete(sessionID)
             pendingLocalUpdate.delete(sessionID)
+            pendingNativeDecision.delete(sessionID)
             saveState(sessionID, undefined)
             log("removed-state", sessionID)
             continue

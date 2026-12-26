@@ -6,7 +6,6 @@ const SETTINGS_PAGE_ID = "auto-title"
 
 type TitleMode = "local" | "custom"
 type ReasoningEffort = "off" | "low" | "medium" | "high"
-type SessionStatus = "auto" | "manual" | "untracked" | "untitled"
 
 const NOTE_STYLE: UiTextProps = { size: 12, weight: "regular", lineHeight: 16, color: "text-faint", wrap: true }
 const TRIGGER_TEXT: UiTextProps = {
@@ -33,8 +32,7 @@ const EFFORT_OPTIONS: ReadonlyArray<{ value: ReasoningEffort; label: string }> =
 
 const MODE_TRIGGER_KEY = "auto-title-mode-trigger"
 const EFFORT_TRIGGER_KEY = "auto-title-effort-trigger"
-const SESSION_PAGE_SIZE = 4
-const SESSION_FETCH_LIMIT = 50
+const DECISION_FETCH_LIMIT = 20
 
 interface CustomConfig {
   url: string
@@ -69,13 +67,18 @@ interface PreviewPayload {
   latencyMs: number
 }
 
-interface SessionRow {
+type DecisionAction = "renamed" | "kept" | "failed"
+
+interface DecisionRow {
   id: string
+  time: number
+  sessionID: string
+  previousTitle: string
   title: string
-  parentID: string
-  status: SessionStatus
-  autoTitle: string
-  updatedAt: number
+  action: DecisionAction
+  mode: TitleMode
+  model: string
+  reason: string
 }
 
 const DEFAULT_OPTIONS: Options = {
@@ -111,17 +114,16 @@ function normalizeOptions(value: Options | undefined): Options {
   }
 }
 
-function statusLabel(status: SessionStatus): string {
-  if (status === "auto") return "自动标题"
-  if (status === "manual") return "手动保护"
-  if (status === "untitled") return "未命名"
-  return "旧格式 / 未纳入"
-}
-
 function formatTime(timestamp: number): string {
   if (!timestamp) return ""
   try {
-    return new Date(timestamp).toLocaleString()
+    return new Date(timestamp).toLocaleString(undefined, {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    })
   } catch {
     return ""
   }
@@ -144,13 +146,11 @@ export default plugin.defineWindow((ctx) => {
   let draft: Options = normalizeOptions(DEFAULT_OPTIONS)
   let savedSnapshot: Options = normalizeOptions(DEFAULT_OPTIONS)
 
-  let sessions: SessionRow[] = []
-  let sessionsLoading = false
-  let sessionsError = ""
-  let sessionBusy = ""
-  let sessionPage = 0
+  let decisions: DecisionRow[] = []
+  let decisionsLoading = false
+  let decisionsError = ""
   let previewOpen = false
-  let sessionsOpen = false
+  let decisionsOpen = false
 
   let preview: PreviewPayload | undefined
   let previewLoading = false
@@ -206,24 +206,23 @@ export default plugin.defineWindow((ctx) => {
     },
   })
 
-  const loadSessions = async () => {
+  const loadDecisions = async () => {
     if (!Server.IsLive()) return
-    sessionsLoading = true
-    sessionsError = ""
+    decisionsLoading = true
+    decisionsError = ""
     changed.Fire()
     try {
-      const res = await rpc<{ sessions: SessionRow[] }>("listSessions", { limit: SESSION_FETCH_LIMIT })
+      const res = await rpc<{ decisions: DecisionRow[] }>("listDecisions", { limit: DECISION_FETCH_LIMIT })
       if (!res.ok || !res.json) {
-        sessionsError = res.error ?? `请求失败（HTTP ${res.status}）`
+        decisionsError = res.error ?? `请求失败（HTTP ${res.status}）`
       } else {
-        sessions = Array.isArray(res.json.sessions) ? res.json.sessions : []
-        sessionPage = Math.min(sessionPage, Math.max(0, Math.ceil(sessions.length / SESSION_PAGE_SIZE) - 1))
-        sessionsError = ""
+        decisions = Array.isArray(res.json.decisions) ? res.json.decisions : []
+        decisionsError = ""
       }
     } catch (error) {
-      sessionsError = errorText(error)
+      decisionsError = errorText(error)
     } finally {
-      sessionsLoading = false
+      decisionsLoading = false
       changed.Fire()
     }
   }
@@ -248,7 +247,7 @@ export default plugin.defineWindow((ctx) => {
       applyOptions(res.json.options)
       status = "ready"
       changed.Fire()
-      await loadSessions()
+      await loadDecisions()
     } catch (error) {
       status = "error"
       loadError = errorText(error)
@@ -285,7 +284,7 @@ export default plugin.defineWindow((ctx) => {
       saved = true
       preview = undefined
       Toast.Success("设置已保存", next.mode === "custom" ? "自定义模型模式已生效。" : "本地模式已生效。")
-      await loadSessions()
+      await loadDecisions()
     } catch (error) {
       actionError = errorText(error)
       Toast.Error("保存失败", actionError)
@@ -309,7 +308,7 @@ export default plugin.defineWindow((ctx) => {
       saved = false
       preview = undefined
       Toast.Info("已恢复配置文件设置", "界面保存的覆盖值已移除。")
-      await loadSessions()
+      await loadDecisions()
     } catch (error) {
       actionError = errorText(error)
       Toast.Error("恢复失败", actionError)
@@ -362,32 +361,6 @@ export default plugin.defineWindow((ctx) => {
       }
     } finally {
       previewLoading = false
-      changed.Fire()
-    }
-  }
-
-  const renameSession = async (sessionId: string) => {
-    if (sessionBusy || !Server.IsLive()) return
-    sessionBusy = sessionId
-    actionError = ""
-    changed.Fire()
-    try {
-      const res = await rpc<{ action: "title" | "keep" | "error"; title: string; error: string }>("normalizeSession", {
-        sessionID: sessionId,
-      })
-      if (!res.ok || !res.json || typeof res.json !== "object") {
-        throw new Error(res.error ?? `RPC 请求失败（HTTP ${res.status}）`)
-      }
-      const payload = res.json
-      if (payload.action === "error") throw new Error(payload.error || "命名失败")
-      if (payload.action === "keep") Toast.Info("标题保持不变", payload.title)
-      else Toast.Success("标题已更新", payload.title)
-      await loadSessions()
-    } catch (error) {
-      actionError = errorText(error)
-      Toast.Error("命名失败", actionError)
-    } finally {
-      sessionBusy = ""
       changed.Fire()
     }
   }
@@ -540,108 +513,49 @@ export default plugin.defineWindow((ctx) => {
 
     const busy = !live || saving || resetting
     const previewRows = preview ? renderPreviewRows(preview) : []
-    const sessionRows: UiNode[] = []
-    const sessionCount = sessionsError ? 0 : sessions.length
-    const totalPages = Math.max(1, Math.ceil(sessionCount / SESSION_PAGE_SIZE))
-    const page = Math.min(sessionPage, totalPages - 1)
-    const pageStart = page * SESSION_PAGE_SIZE
-    const pageEnd = Math.min(pageStart + SESSION_PAGE_SIZE, sessionCount)
-    const pagingBusy = !live || sessionsLoading || Boolean(sessionBusy)
-
-    if (sessionsError) {
-      sessionRows.push(
+    const decisionRows: UiNode[] = []
+    if (decisionsError) {
+      decisionRows.push(
         ui.settingsRow({
-          id: "session-error",
-          title: "最近会话读取失败",
-          description: sessionsError,
+          id: "decisions-error",
+          title: "最近决策读取失败",
+          description: decisionsError,
         }),
       )
-    } else if (sessionCount === 0) {
-      sessionRows.push(
+    } else if (decisions.length === 0) {
+      decisionRows.push(
         ui.settingsRow({
-          id: "session-empty",
-          title: sessionsLoading ? "正在读取最近会话…" : "暂无会话",
-          description: sessionsLoading ? "正在读取最近会话。" : "暂无会话。",
+          id: "decisions-empty",
+          title: decisionsLoading ? "正在读取决策…" : "暂无决策记录",
+          description: decisionsLoading ? "正在读取最近记录。" : "自动命名或任务结束评估后会出现在这里。",
         }),
       )
     } else {
-      for (const row of sessions.slice(pageStart, pageEnd)) {
-        const meta = [statusLabel(row.status)]
-        if (row.parentID) meta.push("子会话")
-        const when = formatTime(row.updatedAt)
+      for (const decision of decisions) {
+        const changed = decision.action === "renamed"
+        const failed = decision.action === "failed"
+        const title = changed
+          ? `${decision.previousTitle || "未命名"} → ${decision.title || "未命名"}`
+          : decision.title || decision.previousTitle || "未命名"
+        const meta = [decision.reason]
+        const when = formatTime(decision.time)
         if (when) meta.push(when)
-        sessionRows.push(
+        if (decision.sessionID) meta.push(`#${decision.sessionID.slice(-6)}`)
+        decisionRows.push(
           ui.settingsRow(
             {
-              id: `session-${row.id}`,
-              title: row.title || "未命名会话",
-              description: meta.join(" · "),
+              id: `decision-${decision.id}`,
+              title,
+              description: meta.filter(Boolean).join(" · "),
             },
-            ui.button({
-              text: "更新标题",
-              variant: "neutral",
-              size: "normal",
-              loading: sessionBusy === row.id,
-              disabled: !live || Boolean(sessionBusy),
-              onPress: view.Handler(() => renameSession(row.id)),
+            ui.badge({
+              text: changed ? "已改" : failed ? "失败" : "未改",
+              variant: changed ? "success" : failed ? "warning" : "accent",
             }),
           ),
         )
       }
     }
-    const paged = sessionCount > SESSION_PAGE_SIZE
-    sessionRows.push(
-      ui.settingsRow(
-        {
-          id: "session-footer",
-          title: paged ? `第 ${page + 1} / ${totalPages} 页` : "刷新列表",
-          description:
-            sessionCount > 0
-              ? paged
-                ? `${pageStart + 1}–${pageEnd} / ${sessionCount}`
-                : `共 ${sessionCount} 个`
-              : "读取当前工作区会话。",
-        },
-        ui.row({ gap: 8, align: "center" }, [
-          ...(paged
-            ? [
-                ui.button({
-                  key: "session-prev",
-                  text: "上一页",
-                  variant: "neutral",
-                  size: "small",
-                  disabled: pagingBusy || page === 0,
-                  onPress: view.Handler(() => {
-                    sessionPage = Math.max(0, page - 1)
-                    changed.Fire()
-                  }),
-                }),
-                ui.button({
-                  key: "session-next",
-                  text: "下一页",
-                  variant: "neutral",
-                  size: "small",
-                  disabled: pagingBusy || page >= totalPages - 1,
-                  onPress: view.Handler(() => {
-                    sessionPage = Math.min(totalPages - 1, page + 1)
-                    changed.Fire()
-                  }),
-                }),
-              ]
-            : []),
-          ui.button({
-            key: "session-refresh",
-            text: "刷新",
-            variant: "neutral",
-            size: "small",
-            icon: "refresh",
-            loading: sessionsLoading,
-            disabled: !live || sessionsLoading || Boolean(sessionBusy),
-            onPress: view.Handler(() => loadSessions()),
-          }),
-        ]),
-      ),
-    )
 
     const settingsPanel = ui.col({ w: "full", gap: 16 }, [
       ui.settingsList({}, [
@@ -863,18 +777,19 @@ export default plugin.defineWindow((ctx) => {
       ),
       ui.collapsible(
         {
-          key: "auto-title-sessions-section",
+          key: "auto-title-decisions-section",
           w: "full",
-          title: "最近会话",
+          title: "最近决策",
           icon: "clock",
-          ...(sessionCount > 0 ? { badge: String(sessionCount) } : {}),
-          open: sessionsOpen,
+          ...(decisions.length > 0 ? { badge: String(decisions.length) } : {}),
+          open: decisionsOpen,
           onToggle: view.Handler((event) => {
-            sessionsOpen = Boolean(event.open)
+            decisionsOpen = Boolean(event.open)
             changed.Fire()
+            if (decisionsOpen) return loadDecisions()
           }),
         },
-        [ui.settingsList({}, sessionRows)],
+        [ui.settingsList({}, decisionRows)],
       ),
     ])
   }
@@ -906,7 +821,7 @@ export default plugin.defineWindow((ctx) => {
       return
     }
     if (status === "error") void loadConfig()
-    else if (status === "ready") void loadSessions()
+    else if (status === "ready") void loadDecisions()
   })
 
   task.spawn(async () => {

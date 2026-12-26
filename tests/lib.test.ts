@@ -2,19 +2,23 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  DECISION_LIMIT,
   DEFAULT_OPTIONS,
   TITLE_CATEGORIES,
   TITLE_MAX_LENGTH,
+  appendDecision,
   buildCustomTitleUserPrompt,
   buildNativeTitlePrompt,
   cleanPromptText,
   formatTitlePreview,
   isUntitledTitle,
+  normalizeDecisions,
   normalizeOptions,
   parseSegmentedTitleResponse,
   parseTitleResponse,
   splitSegmentedTitle,
   summarizeConversation,
+  type TitleDecision,
 } from "../src/lib.ts"
 
 test("normalizeOptions defaults to local mode and normalizes custom model fields", () => {
@@ -270,4 +274,46 @@ test("formatTitlePreview is local and returns structured segments", () => {
     subject: "本月进展",
     goal: "汇报材料",
   })
+})
+
+test("title decisions restore only valid records and keep newest history capped", () => {
+  const valid: TitleDecision = {
+    id: "d1",
+    time: 1_798_265_000_000,
+    sessionID: "ses_current",
+    previousTitle: "🔍 旧标题｜保持",
+    title: "🔍 新标题｜改名",
+    action: "renamed",
+    mode: "custom",
+    model: "gpt-5.4",
+    reason: "任务结束评估 · 模型更新标题",
+  }
+  const kept: TitleDecision = {
+    ...valid,
+    id: "d2",
+    previousTitle: valid.title,
+    title: valid.title,
+    action: "kept",
+    reason: "任务结束评估 · 模型选择保持",
+  }
+  const normalized = normalizeDecisions([
+    kept,
+    { ...valid, id: "bad-action", action: "skip" },
+    { ...valid, id: "bad-mode", mode: "cloud" },
+    { ...kept, id: "d2" },
+    valid,
+  ])
+  assert.deepEqual(normalized.map((item) => item.id), ["d2", "d1"])
+  assert.equal(normalized[0]?.action, "kept")
+  assert.deepEqual(normalizeDecisions({ nope: true }), [])
+
+  let history: TitleDecision[] = []
+  for (let i = 0; i < DECISION_LIMIT + 4; i += 1) {
+    history = appendDecision(history, { ...valid, id: `d-${i}`, time: valid.time + i })
+  }
+  assert.equal(history.length, DECISION_LIMIT)
+  assert.equal(history[0]?.id, `d-${DECISION_LIMIT + 3}`)
+  assert.equal(history.at(-1)?.id, `d-4`)
+  assert.equal(appendDecision(history, { ...valid, id: "d-3" })[0]?.id, "d-3")
+  assert.equal(appendDecision(history, { ...valid, id: "d-3" }).filter((item) => item.id === "d-3").length, 1)
 })
