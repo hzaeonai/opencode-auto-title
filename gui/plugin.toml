@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-auto-title"
 name = "自动标题"
-version = "0.6.0"
+version = "0.6.1"
 contract = "1.22"
 entry = "init.ts"
 description = "本地零额外调用 / 自定义大模型自动标题：桌面与终端统一设置与预览"

@@ -96,11 +96,11 @@ export default Plugin.define({
           return
         }
         const sessionID = await context.ui.dialog.select<string>({
-          title: "重新命名某个会话（使用已保存的命名方式）",
+          title: "重新命名会话",
           options: res.sessions.map((session) => ({
             title: session.title || "未命名会话",
             value: session.id,
-            description: statusLabel(session.status),
+            footer: statusLabel(session.status),
           })),
         })
         if (!sessionID) return
@@ -128,8 +128,8 @@ export default Plugin.define({
         title: "预览效果",
         description:
           current.mode === "custom"
-            ? `使用已保存的自定义模型 ${current.custom.model || "（未配置）"}；会发起 1 次请求，不写入会话。`
-            : "本地规范化：不调用模型、不产生费用。",
+            ? `使用已保存的模型 ${current.custom.model || "（未配置）"}，1 次请求，不写入会话。`
+            : "使用本地规则，零模型调用。",
         placeholder: "登录接口 500｜鉴权中间件排查",
       })
       if (text === undefined || !text.trim()) return
@@ -170,14 +170,14 @@ export default Plugin.define({
         current: current.mode,
         options: [
           {
-            title: "本地 · 原生零额外调用",
+            title: "本地模式",
             value: "local",
-            description: "复用 OpenCode 原生 title 调用并替换为更短格式提示，不新增模型请求",
+            footer: "零额外调用",
           },
           {
-            title: "自定义大模型（OpenAI 兼容）",
+            title: "自定义大模型",
             value: "custom",
-            description: "可配置模型 URL、API Key、模型 ID、思考强度，不依赖 OpenCode 模型配置",
+            footer: "OpenAI 兼容",
           },
         ],
       })
@@ -195,7 +195,7 @@ export default Plugin.define({
 
       const url = await context.ui.dialog.prompt({
         title: "模型 URL",
-        description: "OpenAI 兼容的 /chat/completions 完整地址或 Base URL，例如 https://api.openai.com/v1",
+        description: "OpenAI 兼容的 Base URL 或完整 /chat/completions 地址。",
         placeholder: "https://api.openai.com/v1",
         value: current.custom.url,
       })
@@ -208,15 +208,15 @@ export default Plugin.define({
       const apiKey = await context.ui.dialog.prompt({
         title: "API Key（可选）",
         description: current.custom.apiKey
-          ? "已有保存的 Key。留空保持不变；输入新值则覆盖。"
-          : "以 Authorization: Bearer 发送；本地服务可留空。",
+          ? "已保存 Key；留空保持不变，输入新值则覆盖。"
+          : "可选；仅保存在本机插件存储。",
         placeholder: current.custom.apiKey ? "留空保留当前 Key" : "sk-…（可留空）",
       })
       if (apiKey === undefined) return
 
       const model = await context.ui.dialog.prompt({
         title: "模型 ID",
-        description: "请求体里的 model 字段，可填写该服务支持的任意模型。",
+        description: "请求体里的 model 字段。",
         placeholder: "gpt-5.4 / deepseek-chat / …",
         value: current.custom.model,
       })
@@ -230,10 +230,10 @@ export default Plugin.define({
         title: "思考强度",
         current: current.custom.reasoningEffort,
         options: [
-          { title: "关闭（默认）", value: "off", description: "不发送 reasoning_effort" },
-          { title: "低 (low)", value: "low" },
-          { title: "中 (medium)", value: "medium" },
-          { title: "高 (high)", value: "high" },
+          { title: "关闭", value: "off", footer: "默认" },
+          { title: "低", value: "low", footer: "low" },
+          { title: "中", value: "medium", footer: "medium" },
+          { title: "高", value: "high", footer: "high" },
         ],
       })
       if (!effort) return
@@ -269,49 +269,43 @@ export default Plugin.define({
         return
       }
 
-      const modeLabel =
-        config.options.mode === "custom"
-          ? `自定义模型 · ${config.options.custom.model || "未配置"}`
-          : "本地 · 原生零额外调用"
+      const custom = config.options.mode === "custom"
       const choice = await context.ui.dialog.select<string>({
         title: "自动标题",
         current: "menu",
         options: [
           {
-            title: `命名方式：${modeLabel}`,
+            title: "命名方式",
             value: "mode",
-            description: "切换本地原生模式或自定义大模型（URL / API Key / 模型 ID / 思考强度）",
+            footer: custom ? "自定义大模型" : "本地模式",
           },
           {
-            title: `启用自动命名：${config.options.enabled ? "开" : "关"}`,
+            title: "启用自动命名",
             value: "enabled",
-            description: "切换后立即保存",
+            footer: config.options.enabled ? "开" : "关",
           },
           {
-            title: `子会话自动命名：${config.options.includeChildren ? "开" : "关"}`,
+            title: "子会话自动命名",
             value: "children",
-            description: "自动模式使用首条消息生成子会话标题",
+            footer: config.options.includeChildren ? "开" : "关",
           },
           {
-            title: `任务结束自动更新（自定义模式）：${config.options.autoUpdate ? "开" : "关"}`,
+            title: "任务结束自动更新",
             value: "autoupdate",
-            description: "自定义模式下每个任务结束用模型判断是否更新标题；本地模式不生效",
+            footer: custom ? (config.options.autoUpdate ? "开" : "关") : "仅自定义模式",
           },
           {
             title: "预览效果",
             value: "preview",
-            description:
-              config.options.mode === "custom" ? "调用自定义模型生成一次预览（1 次请求）" : "本地规范化，零模型调用",
+            footer: custom ? "1 次请求" : "零模型调用",
           },
           {
-            title: "重新命名某个会话…",
+            title: "重新命名会话…",
             value: "rename",
-            description: "按当前已保存模式更新指定会话的标题",
           },
           {
-            title: "查看最近会话状态",
+            title: "查看最近会话",
             value: "sessions",
-            description: "当前工作区最近会话与标题状态",
           },
         ],
       })
@@ -344,7 +338,7 @@ export default Plugin.define({
         const saved = await saveOptions(next)
         context.ui.toast.show({
           title: "自动标题已保存",
-          message: `自动命名：${saved.enabled ? "开" : "关"} · 子会话自动命名：${saved.includeChildren ? "开" : "关"} · 任务结束自动更新：${saved.autoUpdate ? "开" : "关"}`,
+          message: `自动命名 ${saved.enabled ? "开" : "关"} · 子会话 ${saved.includeChildren ? "开" : "关"} · 任务结束更新 ${saved.autoUpdate ? "开" : "关"}`,
           variant: "success",
         })
       } catch (error) {

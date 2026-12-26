@@ -748,7 +748,7 @@ export default plugin.defineWindow((ctx) => {
                   placeholder: "https://api.openai.com/v1",
                   w: 320,
                   disabled: busy,
-                  clearable: true,
+                  clearable: urlEditor.Text().length > 0,
                 }),
               ),
               ui.settingsRow(
@@ -764,7 +764,7 @@ export default plugin.defineWindow((ctx) => {
                   secure: true,
                   w: 320,
                   disabled: busy,
-                  clearable: true,
+                  clearable: apiKeyEditor.Text().length > 0,
                 }),
               ),
               ui.settingsRow(
@@ -780,7 +780,7 @@ export default plugin.defineWindow((ctx) => {
                   mono: true,
                   w: 320,
                   disabled: busy,
-                  clearable: true,
+                  clearable: modelEditor.Text().length > 0,
                 }),
               ),
               ui.settingsRow(
@@ -954,7 +954,8 @@ export default plugin.defineWindow((ctx) => {
     icon: "speech-bubble",
     render: (view) => {
       const live = Server.IsLive()
-      return view.Memo("auto-title-settings", `${changed.Version()}:${live}`, () => buildPage(view, live))
+      const editors = `${urlEditor.Version()}:${apiKeyEditor.Version()}:${modelEditor.Version()}:${previewEditor.Version()}`
+      return view.Memo("auto-title-settings", `${changed.Version()}:${live}:${editors}`, () => buildPage(view, live))
     },
   })
 

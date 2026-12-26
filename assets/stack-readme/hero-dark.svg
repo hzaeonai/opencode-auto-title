@@ -103,7 +103,7 @@
   <rect x="64" y="59" width="20" height="20" rx="6" fill="url(#sparkTile)"/>
   <path d="M 74 63.6 Q 74 69 79.4 69 Q 74 69 74 74.4 Q 74 69 68.6 69 Q 74 69 74 63.6 Z" fill="#FFFFFF" opacity="1"/>
   <text x="92" y="74" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700" letter-spacing="1.25" fill="#FBF7EE">OPENCODE V2 · PLUGIN</text>
-  <text x="298" y="74" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="500" fill="#8390A8">v0.6.0</text>
+  <text x="298" y="74" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="500" fill="#8390A8">v0.6.1</text>
 
   <text x="54" y="157" font-size="62" font-weight="800" letter-spacing="-0.6" fill="#F8F4EA">给每段对话</text>
   <text x="54" y="230" font-size="62" font-weight="800" letter-spacing="-0.6" fill="#F8F4EA">一个<tspan fill="url(#accentText)">好名字</tspan></text>
