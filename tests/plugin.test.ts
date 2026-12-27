@@ -32,13 +32,16 @@ function createHarness(input: {
   stored?: Record<string, unknown>
   fetchedTitles?: string[]
   hookFailures?: string[]
+  location?: { directory: string; workspaceID?: string | null }
 }) {
+  const location = input.location ?? LOCATION
   const storage = new Map<string, unknown>(Object.entries(input.stored ?? {}).map(([key, value]) => [key, clone(value)]))
   const sessions = new Map(input.sessions.map((session) => [session.id, session]))
   const hooks = new Map<string, (event: any) => unknown>()
   const rpcHandlers = new Map<string, (input: any) => unknown>()
   const updateCalls: Array<{ sessionID: string; title: string }> = []
   const requestBodies: Array<Record<string, unknown>> = []
+  const requestHeaders: Array<Record<string, string>> = []
   let eventIndex = 0
   const events = input.events ?? []
   let fetchCalls = 0
@@ -51,7 +54,7 @@ function createHarness(input: {
       autoUpdate: true,
       custom: { url: "https://model.example/v1", model: "test-model", reasoningEffort: "off" },
     },
-    location: LOCATION,
+    location,
     storage: {
       get: async (key: string) => clone(storage.get(key)),
       set: async (key: string, value: unknown) => {
@@ -106,9 +109,10 @@ function createHarness(input: {
   }
 
   const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+  globalThis.fetch = (async (_url: unknown, init?: { body?: string; headers?: Record<string, string> }) => {
     fetchCalls += 1
     requestBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>)
+    requestHeaders.push({ ...(init?.headers ?? {}) })
     const title = input.fetchedTitles?.[fetchCalls - 1] ?? "💻 Sourcewright｜文档与源码引擎修复"
     return new Response(JSON.stringify({ choices: [{ message: { content: title } }] }), {
       status: 200,
@@ -128,6 +132,7 @@ function createHarness(input: {
     rpcHandlers,
     updateCalls,
     requestBodies,
+    requestHeaders,
     get fetchCalls() {
       return fetchCalls
     },
@@ -296,6 +301,53 @@ test("auto-title server setApiKey enforces 2560 UTF-8 bytes with Buffer.byteLeng
     else process.env.OPENCODE_AUTO_TITLE_API_KEY = originalEnvKey
     if (dispose) await dispose()
     harness.restore()
+  }
+})
+
+test("runtime API key set from one workspace authenticates custom titles in every workspace", async () => {
+  const locA = { directory: "/tmp/workspace-a", workspaceID: null }
+  const locB = { directory: "/tmp/workspace-b", workspaceID: null }
+  const sessionID = "ses_other_workspace"
+  const a = createHarness({ sessions: [], location: locA })
+  const b = createHarness({
+    sessions: [{ id: sessionID, title: "", location: locB, time: { created: 1_798_334_000_000, updated: 1_798_334_000_000 } }],
+    location: locB,
+  })
+  const originalEnvKey = process.env.OPENCODE_AUTO_TITLE_API_KEY
+  delete process.env.OPENCODE_AUTO_TITLE_API_KEY
+  let disposeA: (() => Promise<void>) | undefined
+  let disposeB: (() => Promise<void>) | undefined
+  try {
+    disposeA = (await plugin.setup(a.ctx)) as () => Promise<void>
+    disposeB = (await plugin.setup(b.ctx)) as () => Promise<void>
+    const setKeyA = a.rpcHandlers.get("setApiKey")!
+    const configB = a.rpcHandlers.get("getConfig")!
+    await setKeyA({ apiKey: "" })
+    assert.deepEqual(await setKeyA({ apiKey: "shared-workspace-key" }), { apiKeySet: true })
+
+    const seenFromB = (await b.rpcHandlers.get("getConfig")!({})) as { apiKeySet: boolean }
+    assert.equal(seenFromB.apiKeySet, true)
+    assert.equal(((await configB({})) as { apiKeySet: boolean }).apiKeySet, true)
+
+    const idleB = b.hooks.get("experimental.idle")
+    assert.ok(idleB)
+    idleB({ sessionID, background: [] })
+    await waitFor(() => b.sessions.get(sessionID)?.title === "💻 Sourcewright｜文档与源码引擎修复", "cross-workspace custom title")
+    assert.equal(b.fetchCalls, 1)
+    assert.equal(b.requestHeaders[0]?.authorization, "Bearer shared-workspace-key")
+
+    await setKeyA({ apiKey: "" })
+    assert.equal(((await b.rpcHandlers.get("getConfig")!({})) as { apiKeySet: boolean }).apiKeySet, false)
+  } finally {
+    if (a.rpcHandlers.get("setApiKey")) {
+      await Promise.resolve(a.rpcHandlers.get("setApiKey")!({ apiKey: "" })).catch(() => undefined)
+    }
+    if (originalEnvKey === undefined) delete process.env.OPENCODE_AUTO_TITLE_API_KEY
+    else process.env.OPENCODE_AUTO_TITLE_API_KEY = originalEnvKey
+    if (disposeB) await disposeB()
+    if (disposeA) await disposeA()
+    b.restore()
+    a.restore()
   }
 })
 

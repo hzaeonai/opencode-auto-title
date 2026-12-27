@@ -47,6 +47,19 @@ const DECISIONS_STORAGE_KEY = "decisions:v1"
 const SESSION_STATE_PREFIX = "auto-title:v1:"
 const BUILTIN_PENDING_WINDOW_MS = 90_000
 
+// Each workspace loads its own plugin setup in the same server process. Keep the memory-only
+// custom-model key process-wide so one workspace's Desktop RPC can authenticate all workspaces.
+const RUNTIME_API_KEY_SLOT = Symbol.for("opencode-auto-title.runtimeApiKey")
+
+function getRuntimeApiKey(): string {
+  const value = (globalThis as unknown as Record<symbol, unknown>)[RUNTIME_API_KEY_SLOT]
+  return typeof value === "string" ? value : ""
+}
+
+function setRuntimeApiKey(value: string): void {
+  ;(globalThis as unknown as Record<symbol, unknown>)[RUNTIME_API_KEY_SLOT] = value
+}
+
 function sessionStateKey(sessionID: string): string {
   return `${SESSION_STATE_PREFIX}${sessionID}`
 }
@@ -206,9 +219,8 @@ export default Plugin.define({
     const baseOptions: Options = normalizeOptions(ctx.options)
     let options: Options = baseOptions
     let savedSettings = false
-    let runtimeApiKey = ""
     const envApiKey = () => (process.env.OPENCODE_AUTO_TITLE_API_KEY ?? "").trim()
-    const activeApiKey = () => runtimeApiKey || envApiKey()
+    const activeApiKey = () => getRuntimeApiKey() || envApiKey()
     const hasApiKey = () => activeApiKey().length > 0
 
     const disposedRef = { value: false }
@@ -243,7 +255,7 @@ export default Plugin.define({
           const legacyKey = typeof rawCustom.apiKey === "string" ? rawCustom.apiKey.trim() : ""
           const normalized = normalizeOptions(raw)
           if (legacyKey) {
-            if (!runtimeApiKey) runtimeApiKey = legacyKey
+            if (!getRuntimeApiKey()) setRuntimeApiKey(legacyKey)
             try {
               await ctx.storage.set(SETTINGS_STORAGE_KEY, { ...normalized } as never)
             } catch (error) {
@@ -841,7 +853,7 @@ export default Plugin.define({
         return { options }
       },
       resetConfig: async () => {
-        runtimeApiKey = ""
+        setRuntimeApiKey("")
         await persistOptions(baseOptions, false)
         log("settings reset to config")
         return { options }
@@ -851,7 +863,7 @@ export default Plugin.define({
         if (raw && (Buffer.byteLength(raw, "utf8") > API_KEY_MAX_LENGTH || /[\r\n\x00]/.test(raw))) {
           throw new Error("API Key 格式无效")
         }
-        runtimeApiKey = raw
+        setRuntimeApiKey(raw)
         return { apiKeySet: hasApiKey() }
       },
       previewTitle: async (input: any) => {
