@@ -780,6 +780,45 @@ export default Plugin.define({
       }
     }
 
+    const LEGACY_NORMALIZED_REASON = "规范化原生标题 · 修正格式"
+
+    /** Re-run the improved local formatter for still plugin-managed titles that the old fallback mangled. */
+    const repairLegacyNormalizedTitles = async (): Promise<void> => {
+      if (disposedRef.value) return
+      const decisions = await loadDecisions()
+      const checked = new Set<string>()
+      for (const decision of decisions) {
+        if (checked.size >= 20) break
+        if (
+          decision.mode !== "local" ||
+          decision.action !== "renamed" ||
+          decision.reason !== LEGACY_NORMALIZED_REASON ||
+          !decision.previousTitle ||
+          !decision.title ||
+          checked.has(decision.sessionID)
+        ) {
+          continue
+        }
+        checked.add(decision.sessionID)
+        const state = await loadState(decision.sessionID)
+        if (!state || state.manual || state.autoTitle !== decision.title) continue
+        const parsed = parseSegmentedTitleResponse(decision.previousTitle, TITLE_MAX_LENGTH)
+        if (parsed.kind !== "title" || parsed.value === decision.title) continue
+        const updated = await applyLocalTitle(decision.sessionID, parsed.value, decision.title)
+        if (!updated) continue
+        await recordDecision({
+          sessionID: decision.sessionID,
+          previousTitle: decision.title,
+          title: parsed.value,
+          action: "renamed",
+          mode: "local",
+          model: "",
+          reason: "修正旧版规范化标题 · 精简重排",
+        })
+        log("repaired legacy normalized title", decision.sessionID, JSON.stringify({ from: decision.title, to: parsed.value }))
+      }
+    }
+
     const persistOptions = async (next: Options, persist: boolean): Promise<void> => {
       const sanitized = normalizeOptions(next)
       if (persist) await ctx.storage.set(SETTINGS_STORAGE_KEY, { ...sanitized } as never)
@@ -1205,6 +1244,7 @@ export default Plugin.define({
       logError("rpc registration failed", errorMessage(error))
     }
 
+    void repairLegacyNormalizedTitles().catch((error) => log("legacy title repair failed", errorMessage(error)))
     log("ready", JSON.stringify({ location: pluginLocation.directory, options, savedSettings }))
 
     return async () => {

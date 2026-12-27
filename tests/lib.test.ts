@@ -229,14 +229,33 @@ test("parseSegmentedTitleResponse normalizes icon + object｜goal titles", () =>
     ['{"icon":"💻","subject":"登录接口","goal":"修复 500 错误"}', "💻 登录接口｜修复 500 错误"],
     ["🔍｜登录接口｜鉴权排查", "🔍 登录接口｜鉴权排查"],
     ["🔍 登录接口排查：鉴权中间件", "🔍 登录接口排查｜鉴权中间件"],
-    ["登录接口 500 排查", "🔍 登录接口 500 排查｜要点梳理"],
-    ["fix websocket reconnect", "💻 fix websocket reconnect｜Key points"],
+    ["登录接口 500 排查", "🔍 登录接口 500｜排查"],
+    ["fix websocket reconnect", "💻 WebSocket Reconnect｜Fix"],
   ]
   for (const [input, expected] of cases) {
     assert.deepEqual(parseSegmentedTitleResponse(input, 60), { kind: "title", value: expected }, input)
   }
   assert.deepEqual(parseSegmentedTitleResponse("KEEP", 60, { allowKeep: true }), { kind: "keep" })
   assert.deepEqual(parseSegmentedTitleResponse("KEEP", 60), { kind: "empty" })
+})
+
+test("plain native titles become concise instead of generic filler or clipped prefixes", () => {
+  const cases: Array<[string, string]> = [
+    ["sw-license offline issuance CLI", "💻 sw-license｜Offline Issuance"],
+    ["Rust 授权接入与 Word 试用水印截断", "💻 Rust 授权接入｜Word 试用水印截断"],
+    ["Sourcewright 真机复验", "🧪 Sourcewright｜真机复验"],
+    ["websocket_connection_limit_reached response timeout", "🔍 WebSocket 连接上限｜响应超时"],
+    ["OpenCode 插件命名与决策", "💻 OpenCode 插件命名｜决策"],
+    ["系统性能优化", "💻 系统性能｜优化"],
+  ]
+  for (const [input, expected] of cases) {
+    const parsed = parseSegmentedTitleResponse(input)
+    assert.deepEqual(parsed, { kind: "title", value: expected }, input)
+    if (parsed.kind === "title") {
+      assert.equal(Array.from(parsed.value).length <= TITLE_MAX_LENGTH, true, input)
+      assert.equal(parsed.value.includes("要点梳理"), false, input)
+    }
+  }
 })
 
 test("parseSegmentedTitleResponse enforces total length and preserves structure", () => {

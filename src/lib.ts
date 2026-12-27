@@ -360,17 +360,274 @@ function splitLeadingEmoji(value: string): { icon: string; rest: string } | unde
 
 function fallbackIcon(text: string): string {
   if (/(架构|设计|规划|方案|重构|architecture|design|refactor|planning)/i.test(text)) return "🏗️"
-  if (/(调研|排查|诊断|定位|分析|research|investigat|debug|diagnos|analy)/i.test(text)) return "🔍"
-  if (/(预研|实验|验证|测试|prototype|experiment|validat|test)/i.test(text)) return "🧪"
+  if (
+    /(调研|排查|诊断|定位|分析|研究|故障|报错|错误|异常|超时|崩溃|research|investigat|debug|diagnos|analy|troubleshoot|timeout|exception|crash|error|failure|failed)/i.test(
+      text,
+    )
+  ) {
+    return "🔍"
+  }
+  if (/(预研|实验|验证|测试|复验|验收|实证|prototype|experiment|validat|test|verify|acceptance)/i.test(text)) {
+    return "🧪"
+  }
   if (/(文档|说明|readme|docs?|writing|整理)/i.test(text)) return "📝"
   if (/(汇报|总结|报告|周报|report|summary|slide|presentation)/i.test(text)) return "📊"
   if (/(学习|教程|learn|tutorial|guide)/i.test(text)) return "📚"
-  if (/(开发|实现|修复|新增|插件|代码|implement|fix|feature|plugin|code|bug)/i.test(text)) return "💻"
+  if (
+    /(开发|实现|修复|新增|改造|接入|集成|重构|编码|配置|部署|发布|脚本|插件|接口|代码|命令|工具|授权|许可|发码|台账|水印|截断|重连|前端|后端|样式|交互|页面|组件|性能|implement|fix|feature|plugin|code|bug|build|cli)/i.test(
+      text,
+    )
+  ) {
+    return "💻"
+  }
+  if (
+    /(?:\b(?:api|sdk|sql|git|pdf|word|excel|rust|python|java|typescript|javascript|node|react|vue|css|html|websocket|socket|license|json|http)\b)/i.test(
+      text,
+    )
+  ) {
+    return "💻"
+  }
   return "💬"
 }
 
 function fallbackGoal(text: string): string {
   return /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/u.test(text) ? "要点梳理" : "Key points"
+}
+
+const ENGLISH_LEADING_VERBS = new Set([
+  "add",
+  "analyze",
+  "analyse",
+  "build",
+  "check",
+  "clean",
+  "cleanup",
+  "compare",
+  "configure",
+  "create",
+  "debug",
+  "delete",
+  "deploy",
+  "disable",
+  "document",
+  "enable",
+  "explain",
+  "explore",
+  "find",
+  "fix",
+  "handle",
+  "help",
+  "implement",
+  "improve",
+  "install",
+  "investigate",
+  "make",
+  "merge",
+  "migrate",
+  "monitor",
+  "move",
+  "optimize",
+  "polish",
+  "refactor",
+  "release",
+  "remove",
+  "rename",
+  "research",
+  "review",
+  "run",
+  "search",
+  "setup",
+  "split",
+  "support",
+  "test",
+  "understand",
+  "update",
+  "upgrade",
+  "use",
+  "validate",
+  "verify",
+  "write",
+])
+
+const ENGLISH_NON_SUBJECTS = new Set([
+  "a",
+  "an",
+  "the",
+  "this",
+  "that",
+  "these",
+  "those",
+  "my",
+  "our",
+  "your",
+  "his",
+  "her",
+  "their",
+  "its",
+  "some",
+  "any",
+  "no",
+  "not",
+  "how",
+  "why",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "whom",
+  "can",
+  "could",
+  "should",
+  "would",
+  "will",
+  "may",
+  "might",
+  "must",
+  "do",
+  "does",
+  "did",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "been",
+  "being",
+  "have",
+  "has",
+  "had",
+  "note",
+  "notes",
+  "task",
+  "todo",
+  "title",
+  "please",
+])
+
+const DISPLAY_WORDS = new Map([
+  ["api", "API"],
+  ["cli", "CLI"],
+  ["css", "CSS"],
+  ["github", "GitHub"],
+  ["gitlab", "GitLab"],
+  ["html", "HTML"],
+  ["http", "HTTP"],
+  ["https", "HTTPS"],
+  ["javascript", "JavaScript"],
+  ["json", "JSON"],
+  ["macos", "macOS"],
+  ["opencode", "OpenCode"],
+  ["sql", "SQL"],
+  ["typescript", "TypeScript"],
+  ["url", "URL"],
+  ["websocket", "WebSocket"],
+])
+
+const TECHNICAL_WORD_ZH = new Map([
+  ["auth", "鉴权"],
+  ["connection", "连接"],
+  ["error", "错误"],
+  ["exception", "异常"],
+  ["exceeded", "超出"],
+  ["expired", "过期"],
+  ["failed", "失败"],
+  ["failure", "失败"],
+  ["invalid", "无效"],
+  ["limit", "上限"],
+  ["rate", "速率"],
+  ["reached", ""],
+  ["request", "请求"],
+  ["response", "响应"],
+  ["timeout", "超时"],
+  ["token", "令牌"],
+  ["unauthorized", "未授权"],
+])
+
+function joinDisplayTerms(parts: string[]): string {
+  let result = ""
+  for (const part of parts) {
+    if (!part) continue
+    if (!result) result = part
+    else if (/^[\u3400-\u9fff]/.test(result.slice(-1)) && /^[\u3400-\u9fff]/.test(part)) result += part
+    else result += ` ${part}`
+  }
+  return result
+}
+
+function displayEnglishTerm(word: string): string {
+  const lower = word.toLowerCase()
+  return TECHNICAL_WORD_ZH.get(lower) ?? DISPLAY_WORDS.get(lower) ?? titleCaseEnglishWords(word)
+}
+
+function titleCaseEnglishWords(value: string): string {
+  const minor = new Set(["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with"])
+  return normalizeMessageText(value)
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word, index) => {
+      const lower = word.toLowerCase()
+      const display = DISPLAY_WORDS.get(lower)
+      if (display) return display
+      if (/^[A-Z0-9][A-Z0-9._-]*$/.test(word) && /[A-Z]/.test(word.slice(1))) return word
+      if (!/^[a-z][a-z'-]*$/i.test(word)) return word
+      if (index > 0 && minor.has(lower)) return lower
+      return `${word[0]!.toUpperCase()}${word.slice(1)}`
+    })
+    .join(" ")
+}
+
+function fitGoalWords(icon: string, subject: string, goal: string, maxLength: number): string {
+  const words = goal.split(/\s+/).filter(Boolean)
+  while (words.length > 1 && Array.from(`${icon} ${subject}｜${words.join(" ")}`).length > maxLength) {
+    words.pop()
+  }
+  return words.join(" ")
+}
+
+/**
+ * Turn a plain native title into a concise subject/goal pair without another model call.
+ * Prefer explicit connectors, then a short leading product/language token, then a Chinese action suffix.
+ */
+function splitPlainNativeTitle(body: string, icon: string, maxLength: number): { subject: string; goal: string } | undefined {
+  const connected = /\s*(?:以及|与|和|及|、)\s*/u.exec(body)
+  if (connected && connected.index > 0) {
+    const subject = body.slice(0, connected.index).trim()
+    const goal = body.slice(connected.index + connected[0].length).trim()
+    if (subject && goal) return { subject, goal }
+  }
+
+  const snake = /^([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\s+(.+)$/i.exec(body)
+  if (snake) {
+    const subject = joinDisplayTerms(snake[1]!.split("_").filter(Boolean).map(displayEnglishTerm))
+    const goal = joinDisplayTerms(snake[2]!.split(/\s+/).filter(Boolean).map(displayEnglishTerm))
+    if (subject && goal) return { subject, goal }
+  }
+
+  const leading = /^([A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)*)\s+(.+)$/u.exec(body)
+  if (leading) {
+    const token = leading[1]!
+    const rest = leading[2]!.trim()
+    const lower = token.toLowerCase()
+    if (ENGLISH_LEADING_VERBS.has(lower)) {
+      const subject = titleCaseEnglishWords(rest)
+      if (subject) return { subject, goal: `${lower[0]!.toUpperCase()}${lower.slice(1)}` }
+    } else if (!ENGLISH_NON_SUBJECTS.has(lower) && token.length <= 18) {
+      const goal = fitGoalWords(icon, token, titleCaseEnglishWords(rest), maxLength)
+      if (goal) return { subject: token, goal }
+    }
+  }
+
+  const suffix =
+    /^(.{2,24}?)(排查|诊断|调研|分析|修复|实现|重构|设计|规划|验证|测试|复验|验收|部署|发布|迁移|优化|接入|集成|配置|搭建|整理|总结|汇报|学习|开发)$/u.exec(
+      body,
+    )
+  if (suffix) {
+    const subject = suffix[1]!.trim()
+    const goal = suffix[2]!
+    if (subject) return { subject, goal }
+  }
+  return undefined
 }
 
 function formatSegmented(
@@ -500,9 +757,14 @@ export function parseSegmentedTitleResponse(
   }
 
   const leading = splitLeadingEmoji(normalized)
-  const subject = leading ? leading.rest : normalized
+  const body = leading ? leading.rest : normalized
   const icon = leading ? leading.icon : fallbackIcon(normalized)
-  const formatted = formatSegmented(icon, subject, fallbackGoal(normalized), maxLength, normalized)
+  const split = splitPlainNativeTitle(body, icon, maxLength)
+  if (split) {
+    const formatted = formatSegmented(icon, split.subject, split.goal, maxLength, normalized)
+    if (formatted) return { kind: "title", value: formatted }
+  }
+  const formatted = formatSegmented(icon, body, fallbackGoal(normalized), maxLength, normalized)
   return formatted ? { kind: "title", value: formatted } : { kind: "empty" }
 }
 

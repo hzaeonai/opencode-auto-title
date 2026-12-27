@@ -340,3 +340,59 @@ test("untouched manual markers from older versions heal for preset sessions at i
     harness.restore()
   }
 })
+
+test("legacy normalized auto titles are repaired without touching manual titles", async () => {
+  const started = 1_798_334_000_000
+  const sessionID = "ses_legacy_normalized"
+  const rawNative = "sw-license offline issuance CLI"
+  const oldNormalized = "💬 sw-license offline issuance…"
+  const improved = "💻 sw-license｜Offline Issuance"
+  const harness = createHarness({
+    sessions: [
+      {
+        id: sessionID,
+        title: oldNormalized,
+        location: LOCATION,
+        time: { created: started, updated: started + 1_000 },
+      },
+    ],
+    stored: {
+      [`auto-title:v1:${sessionID}`]: {
+        autoTitle: oldNormalized,
+        manual: false,
+        lastUserCount: 1,
+        createdAt: started + 5,
+        updatedAt: started + 5,
+      },
+      "decisions:v1": [
+        {
+          id: "legacy1",
+          time: started + 5,
+          sessionID,
+          previousTitle: rawNative,
+          title: oldNormalized,
+          action: "renamed",
+          mode: "local",
+          model: "",
+          reason: "规范化原生标题 · 修正格式",
+        },
+      ],
+    },
+  })
+  try {
+    const dispose = await plugin.setup(harness.ctx)
+    assert.equal(typeof dispose, "function")
+    await waitFor(() => harness.sessions.get(sessionID)?.title === improved, "repaired legacy auto title")
+    const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
+    assert.equal(state.autoTitle, improved)
+    assert.equal(state.manual, false)
+    const decisions = harness.storage.get("decisions:v1") as Array<Record<string, unknown>>
+    assert.equal(decisions[0]?.reason, "修正旧版规范化标题 · 精简重排")
+    assert.equal(decisions[0]?.previousTitle, oldNormalized)
+    assert.equal(decisions[0]?.title, improved)
+    assert.equal(harness.fetchCalls, 0)
+    if (typeof dispose === "function") await dispose()
+  } finally {
+    harness.restore()
+  }
+})
