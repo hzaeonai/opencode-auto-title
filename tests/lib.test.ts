@@ -244,6 +244,7 @@ test("plain native titles become concise instead of generic filler or clipped pr
     ["sw-license offline issuance CLI", "💻 sw-license｜Offline Issuance"],
     ["Rust 授权接入与 Word 试用水印截断", "💻 Rust 授权接入｜Word 试用水印截断"],
     ["Sourcewright 真机复验", "🧪 Sourcewright｜真机复验"],
+    ["Sourcewright.app 实窗走查与 ego-browser 全态验收", "🧪 Sourcewright.app｜实窗走查与全态验收"],
     ["websocket_connection_limit_reached response timeout", "🔍 WebSocket 连接上限｜响应超时"],
     ["OpenCode 插件命名与决策", "💻 OpenCode 插件命名｜决策"],
     ["系统性能优化", "💻 系统性能｜优化"],

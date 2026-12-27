@@ -578,11 +578,30 @@ function titleCaseEnglishWords(value: string): string {
 }
 
 function fitGoalWords(icon: string, subject: string, goal: string, maxLength: number): string {
-  const words = goal.split(/\s+/).filter(Boolean)
+  let words = goal.split(/\s+/).filter(Boolean)
   while (words.length > 1 && Array.from(`${icon} ${subject}｜${words.join(" ")}`).length > maxLength) {
-    words.pop()
+    words = words.slice(0, -1)
   }
-  return words.join(" ")
+  return words.join(" ").replace(/[与和及、]+$/u, "").trim()
+}
+
+function compactConnectedTitle(body: string, icon: string, maxLength: number): { subject: string; goal: string } | undefined {
+  const leading = /^([A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)*)\s+(.+)$/u.exec(body)
+  if (!leading) return undefined
+  const token = leading[1]!
+  const lower = token.toLowerCase()
+  if (ENGLISH_LEADING_VERBS.has(lower) || ENGLISH_NON_SUBJECTS.has(lower) || token.length > 18) return undefined
+  let rest = leading[2]!.trim()
+  if (/[\u3400-\u9fff]/u.test(rest)) {
+    rest = rest
+      .replace(/[A-Za-z][A-Za-z0-9._-]*/g, " ")
+      .replace(/\s+/g, " ")
+      .replace(/\s*([以及与和及、])\s*/g, "$1")
+      .replace(/^[以及与和及、]+|[以及与和及、]+$/g, "")
+      .trim()
+  }
+  const goal = fitGoalWords(icon, token, rest, maxLength)
+  return goal ? { subject: token, goal } : undefined
 }
 
 /**
@@ -594,7 +613,12 @@ function splitPlainNativeTitle(body: string, icon: string, maxLength: number): {
   if (connected && connected.index > 0) {
     const subject = body.slice(0, connected.index).trim()
     const goal = body.slice(connected.index + connected[0].length).trim()
-    if (subject && goal) return { subject, goal }
+    if (subject && goal) {
+      if (Array.from(`${icon} ${subject}｜${goal}`).length <= maxLength) return { subject, goal }
+      const compact = compactConnectedTitle(body, icon, maxLength)
+      if (compact) return compact
+      return { subject, goal }
+    }
   }
 
   const snake = /^([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\s+(.+)$/i.exec(body)
