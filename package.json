@@ -2,9 +2,22 @@
   "name": "opencode-auto-title",
   "version": "0.9.3",
   "description": "Automatic conversation titles for OpenCode V2 with native UI, keychain-backed custom endpoint auth and local model usage statistics.",
-  "private": true,
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hzaeonai/opencode-auto-title.git"
+  },
+  "homepage": "https://github.com/hzaeonai/opencode-auto-title#readme",
+  "bugs": {
+    "url": "https://github.com/hzaeonai/opencode-auto-title/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "auto-title",
+    "session-title"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.ts",
@@ -24,6 +37,9 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.6.7 <3.0.0"
   },
   "devDependencies": {
     "@opencode/plugin": "2.6.7",
