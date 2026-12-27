@@ -5,7 +5,7 @@
 
 <p><strong>OpenCode V2 自动标题插件：默认复用原生 title 调用、不新增模型请求，也可切换自定义 OpenAI 兼容模型；桌面与终端统一把会话命名为「图标 对象｜目标」。</strong></p>
 
-<p><a href="#quick-start"><strong>快速开始</strong></a> &nbsp;·&nbsp; <a href="src/index.ts"><strong>服务端入口</strong></a></p>
+<p><a href="#modes"><strong>核心模式</strong></a> &nbsp;·&nbsp; <a href="#titles"><strong>标题格式</strong></a> &nbsp;·&nbsp; <a href="#quick-start"><strong>快速开始</strong></a> &nbsp;·&nbsp; <a href="#boundaries"><strong>边界与安全</strong></a> &nbsp;·&nbsp; <a href="#development"><strong>开发</strong></a></p>
 
 <!-- stack-readme:metadata -->
 <p>
@@ -26,7 +26,9 @@
 </p>
 <!-- stack-readme:hero:end -->
 
-## 使用示例
+<a name="modes"></a>
+
+## 核心模式
 
 | 模式 | 标题如何生成 | 模型调用与成本 |
 | --- | --- | --- |
@@ -38,7 +40,11 @@
 - **手动标题受保护**：后台自动流程只改自动标题，手动改过的标题不会被覆盖；清空标题或回退为 `New session - …` / `Child session - …` 后重新接管。Antigravity 等外部派发器创建会话时预置的任务名算临时标题，不是人工改名，自定义模式任务结束照常评估。
 - **设置页其他入口**：「标题预览」用已保存设置检查效果（本地零调用格式化，自定义调用 1 次模型）；「最近决策」保留最近 200 次已改 / 未改 / 失败记录，含前后标题、触发原因、时间与会话标识，每页 5 条；「模型消耗」按今日 / 近 7 天 / 近 30 天 / 全部查看；「恢复默认」移除配置覆盖并清除系统钥匙串中的 API Key。
 
-两种模式共用同一套格式：**`图标 对象｜目标`**（全角 `｜`）。总长不超过 30 字符，建议 14–22；对象写具体主题（2–6 个汉字或 1–2 个英文词），目标写要完成的动作或结果（2–6 个汉字或 1–3 个英文词），两段不重复、只保留一个主任务。原始报错、异常名、日志、路径和蛇形标识会先概括成自然主题，不直接照抄。本地的零调用规范化不会给原生标题硬套「要点梳理」：会优先把产品/语言前缀作对象、其余任务作目标；中文标题按「与 / 和」或句尾动作词拆段；长蛇形错误标识转成可读的短主题。例如 `sw-license offline issuance CLI` → `💻 sw-license｜Offline Issuance`，`Rust 授权接入与 Word 试用水印截断` → `💻 Rust 授权接入｜Word 试用水印截断`。自定义模式沿用同一套格式要求与本地解析兜底。
+<a name="titles"></a>
+
+## 标题格式与图标速查
+
+两种模式共用同一套格式：**`图标 对象｜目标`**（全角 `｜`）。总长不超过 30 字符，建议 14–22；对象写具体主题（2–6 个汉字或 1–2 个英文词），目标写要完成的动作或结果（2–6 个汉字或 1–3 个英文词），两段不重复、只保留一个主任务。原始报错、异常名、日志、路径和蛇形标识会先概括成自然主题，不直接照抄。本地零调用规范化不会硬套「要点梳理」，而会按产品 / 语言前缀、连接词或句尾动作词拆成对象｜目标，并把长蛇形标识转为可读短主题，例如 `sw-license offline issuance CLI` → `💻 sw-license｜Offline Issuance`；仍由插件管理的旧版误规范化标题会在重新加载后自动修正，手动标题不受影响。自定义模式沿用同一套格式要求与本地解析兜底。
 
 | 图标 | 主题 | 示例 |
 | --- | --- | --- |
@@ -59,7 +65,7 @@
 
 ```text
 请把当前仓库安装为 OpenCode V2 插件并启用：
-1. 将仓库软链到 ~/.config/opencode/plugins/opencode-auto-title（先备份同名旧项，无需修改 opencode.json）。
+1. 必要时先创建 ~/.config/opencode/plugins，将仓库软链为其中的 opencode-auto-title（先备份同名旧项，无需改 opencode.json）。
 2. 提醒我到 设置 → 扩展 → 插件 启用「会话自动命名」，并允许插件声明的 server-rpc 与 secrets 能力。
 3. 打开 设置 → 会话自动命名，或在输入框运行 /auto-title。
 ```
@@ -67,59 +73,42 @@
 ### 手动安装
 
 1. 在仓库根目录执行。OpenCode 自动发现插件目录，无需修改 `opencode.json`；若目标已存在，先移走备份：
-
    ```sh
    mkdir -p "$HOME/.config/opencode/plugins"
    ln -s "$PWD" "$HOME/.config/opencode/plugins/opencode-auto-title"
    ```
-
    不想用软链时，可用一行 `rsync` 同步副本（之后每次更新重新执行）：`rsync -a --delete --exclude node_modules --exclude tests --exclude .git ./ "$HOME/.config/opencode/plugins/opencode-auto-title/"`。
 2. 桌面端打开 **设置 → 扩展 → 插件**，找到「会话自动命名」并启用或点「重新加载」。首次启用会按文件 SHA-256 请求信任，插件声明能力为 `server-rpc` 与 `secrets`（用于把 API Key 写入系统钥匙串）；修改插件文件后需重新确认。
 3. 打开 **设置 → 会话自动命名**，或在输入框运行 `/auto-title`；终端 TUI 同样输入 `/auto-title`。
 
 ### 第一次验证
 
-新建会话并发送第一条消息，标题应变成 `图标 对象｜目标`（例如 `🔍 登录接口 500｜鉴权中间件排查`）。本地模式不会在任务结束时做语义级自动更新，但会修正仍由插件管理的旧版不良规范化标题；手动标题不受影响。需要手动整理任意旧会话时，在 TUI 输入 `/auto-title` →「重新命名会话…」，自定义模式下该操作会优先调用已保存的自定义模型。
+新建会话并发送第一条消息，标题应变成 `图标 对象｜目标`（例如 `🔍 登录接口 500｜鉴权中间件排查`）。本地模式不会在任务结束时做语义级自动更新；需要手动整理旧会话时，在 TUI 输入 `/auto-title` →「重新命名会话…」，自定义模式下该操作会优先调用已保存的自定义模型。
 
-**你会得到** · 新会话标题统一为「图标 对象｜目标」；自定义模式下任务结束可自动更新标题，手动标题不被后台覆盖。
+<a name="boundaries"></a>
 
-## 亮点
+## 关键边界与安全
 
-- 本地模式（默认）复用 OpenCode 原生 title 调用，不新增模型请求、不轮询、无后台任务。
-- 自定义大模型模式支持 OpenAI 兼容 /chat/completions、模型 URL / ID / 推理强度与可选 API Key，失败回退原生标题。
-- 标题统一为「图标 对象｜目标」，总长不超过 30 字符，按 8 类主题选择图标。
-- 本地纠偏：原生标题缺少图标或分段时，不用额外模型调用即可按产品前缀、连接词或动作后缀重排；旧版误规范化的自动标题在重新加载后自动修正。
-- 手动标题受保护；外部派发器预置的任务名按临时标题处理。
+- **密钥**：桌面端把自定义模型 API Key 存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service），服务端只在内存持有，不写插件存储、日志或 RPC 返回值（只报告 `apiKeySet`）；系统钥匙串不可用或纯 TUI 时改用环境变量 `OPENCODE_AUTO_TITLE_API_KEY`。Key 上限 2560 UTF-8 字节。
+- **网络**：带 Key 的请求只允许 HTTPS 或本机回环 HTTP，回环 IPv4 必须是严格完整的 `127.0.0.0/8` 四段地址，并拒绝重定向。
+- **用量隐私**：「模型消耗」只统计插件发起的自定义模型请求，不含本地零调用复用或 OpenCode 自身其他调用；响应带 `usage` 时记录实际 token，否则按字符估算并标注，只保存每日聚合数字，不保存草稿、密钥或逐条请求内容。
+- **自定义范围**：仅支持 OpenAI 兼容 `/chat/completions`，费用由自定义模型服务计费；用于生成标题的消息摘要会发送到该端点，请按对话数据的保密要求选择可信服务。
+- **实验接口**：GUI 与 hook 属 OpenCode V2 实验接口，目前已在 OpenCode 2.6.7 上验证，升级 OpenCode 后需复验。
 
-## 常用命令
+<a name="development"></a>
 
-**1. 安装开发依赖**
+## 开发
 
-```sh
-npm install
-```
-
-**2. 运行类型检查与单元测试**
+要求 Node.js >= 22。`npm run check` 等于 `npm run typecheck`（server + GUI）加 `npm test`。
 
 ```sh
-npm run check
+npm install        # 安装开发依赖
+npm run check      # 类型检查 + 单元测试
+npm test           # 仅单元测试
+npm run typecheck  # 仅类型检查
 ```
 
-**3. 仅运行单元测试**
-
-```sh
-npm test
-```
-
-**4. 仅运行类型检查**
-
-```sh
-npm run typecheck
-```
-
-## 使用指南
-
-[服务端入口](src/index.ts) · [桌面设置页](gui/init.ts) · [终端菜单](src/tui.ts) · [RPC 契约](src/rpc.ts)
+源码入口：[服务端](src/index.ts) · [桌面设置页](gui/init.ts) · [终端菜单](src/tui.ts) · [RPC 契约](src/rpc.ts)。
 
 <a name="license"></a>
 
