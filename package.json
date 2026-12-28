@@ -1,6 +1,6 @@
 {
   "name": "opencode-auto-title",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "Automatic conversation titles for OpenCode V2 with native UI, keychain-backed custom endpoint auth and local model usage statistics.",
   "type": "module",
   "license": "MIT",

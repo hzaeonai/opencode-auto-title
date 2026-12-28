@@ -106,34 +106,32 @@ function sanitizePromptBlock(value: string): string {
 }
 
 export function buildCustomTitleUserPrompt(input: {
-  readonly firstUserText: string
+  readonly firstUserText?: string
   readonly currentTitle?: string
   readonly recentText?: string
+  readonly taskText?: string
 }): string {
-  const first = input.firstUserText.trim() ? sanitizePromptBlock(input.firstUserText) : "(The message contained no text.)"
   const current = input.currentTitle?.trim()
   if (current) {
-    const recent = input.recentText?.trim() ? sanitizePromptBlock(input.recentText) : "(No recent messages.)"
+    const source = input.taskText ?? input.recentText
+    const task = source?.trim() ? sanitizePromptBlock(source) : "(No current task messages.)"
     return `Current title: ${clipText(current, 100)}
 
-Decide whether the current title follows the required icon + segmented format, is concise and clear, and still accurately names this conversation.
-- If it does, reply with exactly: KEEP
-- If it is missing the icon or "｜" segments, is inaccurate, or the topic has shifted, reply with only a better title in the required format.
-- Also replace the current title if it is wordy, repeats the same idea across both parts, copies a raw error or identifier, or exceeds the concise style; the new title must keep the meaning and be shorter and clearer.
-- Do not rename for minor progress only. Never explain.
+Decide whether the current title accurately names the user's current task in the required concise icon + segmented format. The current title may be stale; do not treat it or earlier topics as the task.
+- If it already names the current task clearly and accurately, and follows the icon + "｜" format, reply with exactly: KEEP
+- If it is missing the icon or "｜" segments, is inaccurate, names an earlier or superseded topic, or the task has genuinely shifted, reply with only a better title in the required format.
+- Replace it if it is wordy, repeats the same idea across both parts, copies a raw error or identifier, or exceeds the concise style; the new title must keep the meaning and be shorter and clearer.
+- Keep the title stable for follow-up questions, extra detail, or minor progress on the same task. Never explain.
 
-Original user message:
-<message>
-${first}
-</message>
-
-Recent conversation:
+Current task (latest request and its answer):
 <conversation>
-${recent}
+${task}
 </conversation>
 
 Reply with only KEEP or the new title.`
   }
+  const rawFirst = input.firstUserText ?? ""
+  const first = rawFirst.trim() ? sanitizePromptBlock(rawFirst) : "(The message contained no text.)"
   return `Name this conversation from its first user message.
 
 <message>
@@ -204,6 +202,70 @@ export interface ConversationSummary {
 interface TranscriptEntry {
   readonly role: "user" | "assistant"
   readonly text: string
+  readonly userNumber: number
+}
+
+interface Transcript {
+  readonly entries: TranscriptEntry[]
+  readonly userCount: number
+  readonly firstUserIndex: number
+  readonly firstUserText: string
+}
+
+function collectTranscript(messages: unknown): Transcript {
+  const list = Array.isArray(messages) ? messages : []
+  const entries: TranscriptEntry[] = []
+  let userCount = 0
+  let firstUserIndex = -1
+  let firstUserText = ""
+
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue
+    const message = item as Record<string, unknown>
+    if (message.type === "user") {
+      userCount += 1
+      const text = typeof message.text === "string" ? normalizeMessageText(message.text) : ""
+      if (text) {
+        if (firstUserIndex === -1) {
+          firstUserIndex = entries.length
+          firstUserText = text
+        }
+        entries.push({ role: "user", text, userNumber: userCount })
+      }
+      continue
+    }
+    if (message.type === "assistant") {
+      const text = extractAssistantText(message.content)
+      if (text) entries.push({ role: "assistant", text, userNumber: userCount })
+    }
+  }
+
+  return { entries, userCount, firstUserIndex, firstUserText }
+}
+
+function buildTranscriptText(
+  entries: readonly TranscriptEntry[],
+  limits: { readonly maxRecentChars: number; readonly maxMessageChars: number },
+  skipIndex = -1,
+): string {
+  const recentParts: string[] = []
+  for (const [index, entry] of entries.entries()) {
+    if (index === skipIndex) continue
+    const label = entry.role === "user" ? "User" : "Assistant"
+    recentParts.push(`${label}: ${clipText(entry.text, limits.maxMessageChars)}`)
+  }
+
+  let recentText = ""
+  for (let index = recentParts.length - 1; index >= 0; index -= 1) {
+    const part = recentParts[index]!
+    const candidate = recentText ? `${part}\n\n${recentText}` : part
+    if (Array.from(candidate).length > limits.maxRecentChars) {
+      if (!recentText) recentText = clipTail(part, limits.maxRecentChars)
+      break
+    }
+    recentText = candidate
+  }
+  return recentText
 }
 
 function extractAssistantText(content: unknown): string {
@@ -222,56 +284,42 @@ export function summarizeConversation(
   messages: unknown,
   limits: { readonly maxRecentChars: number; readonly maxMessageChars: number } = SUMMARY_LIMITS,
 ): ConversationSummary {
-  const list = Array.isArray(messages) ? messages : []
-  const entries: TranscriptEntry[] = []
-  let userCount = 0
-  let firstUserIndex = -1
-  let firstUserText = ""
-
-  for (const item of list) {
-    if (!item || typeof item !== "object") continue
-    const message = item as Record<string, unknown>
-    if (message.type === "user") {
-      userCount += 1
-      const text = typeof message.text === "string" ? normalizeMessageText(message.text) : ""
-      if (text) {
-        if (firstUserIndex === -1) {
-          firstUserIndex = entries.length
-          firstUserText = text
-        }
-        entries.push({ role: "user", text })
-      }
-      continue
-    }
-    if (message.type === "assistant") {
-      const text = extractAssistantText(message.content)
-      if (text) entries.push({ role: "assistant", text })
-    }
-  }
-
-  const recentParts: string[] = []
-  for (const [index, entry] of entries.entries()) {
-    if (index === firstUserIndex) continue
-    const label = entry.role === "user" ? "User" : "Assistant"
-    recentParts.push(`${label}: ${clipText(entry.text, limits.maxMessageChars)}`)
-  }
-
-  let recentText = ""
-  for (let index = recentParts.length - 1; index >= 0; index -= 1) {
-    const part = recentParts[index]!
-    const candidate = recentText ? `${part}\n\n${recentText}` : part
-    if (Array.from(candidate).length > limits.maxRecentChars) {
-      if (!recentText) recentText = clipTail(part, limits.maxRecentChars)
-      break
-    }
-    recentText = candidate
-  }
-
+  const { entries, userCount, firstUserIndex, firstUserText } = collectTranscript(messages)
+  const recentText = buildTranscriptText(entries, limits, firstUserIndex)
   return {
     userCount,
     firstUserText,
     recentText,
     hasText: Boolean(firstUserText || recentText),
+  }
+}
+
+export interface TaskUpdateSummary {
+  readonly userCount: number
+  readonly taskText: string
+}
+
+/**
+ * Build the task-end evaluation context from turns the plugin has not evaluated yet.
+ * Already named sessions start after their initial exchange; older untracked sessions skip that exchange too.
+ */
+export function summarizeTaskUpdate(
+  messages: unknown,
+  evaluatedUserCount?: number,
+  limits: { readonly maxRecentChars: number; readonly maxMessageChars: number } = SUMMARY_LIMITS,
+): TaskUpdateSummary {
+  const transcript = collectTranscript(messages)
+  const boundary =
+    typeof evaluatedUserCount === "number" && Number.isFinite(evaluatedUserCount)
+      ? Math.max(0, Math.floor(evaluatedUserCount))
+      : transcript.userCount > 1
+        ? 1
+        : 0
+  const entries =
+    boundary > 0 ? transcript.entries.filter((entry) => entry.userNumber > boundary) : transcript.entries
+  return {
+    userCount: transcript.userCount,
+    taskText: buildTranscriptText(entries, limits),
   }
 }
 

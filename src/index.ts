@@ -19,6 +19,7 @@ import {
   redactSensitiveText,
   splitSegmentedTitle,
   summarizeConversation,
+  summarizeTaskUpdate,
   wasPresetTitleMarkedManual,
   type CustomModelConfig,
   type Options,
@@ -657,17 +658,18 @@ export default Plugin.define({
           pendingUserCount.delete(sessionID)
           pendingNativeDecision.delete(sessionID)
         }
-        const summary = summarizeConversation(await fetchMessages(sessionID))
-        if (!summary.hasText) return
+        const evaluatedBefore =
+          typeof state?.lastUserCount === "number" ? state.lastUserCount : state?.presetTitle ? 0 : undefined
+        const summary = summarizeTaskUpdate(await fetchMessages(sessionID), evaluatedBefore)
+        if (!summary.taskText) return
         const count = Math.max(1, summary.userCount)
         if (count <= (state?.lastUserCount ?? 0)) return
         try {
           const raw = await callCustomModel(
             config.custom,
             buildCustomTitleUserPrompt({
-              firstUserText: summary.firstUserText || summary.recentText,
               currentTitle: current,
-              recentText: summary.recentText,
+              taskText: summary.taskText,
             }),
           )
           const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH, { allowKeep: true })

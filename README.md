@@ -11,7 +11,7 @@
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-eab308?style=flat-square" alt="许可证 · MIT"></a>
   <img src="https://img.shields.io/badge/OpenCode-V2.6.7-3776ab?style=flat-square" alt="OpenCode V2.6.7">
-  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.4-16a34a?style=flat-square" alt="版本 · 0.9.4">
+  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.5-16a34a?style=flat-square" alt="版本 · 0.9.5">
 </p>
 
 </div>
@@ -36,7 +36,7 @@
 | **自定义大模型** | 调用你配置的 OpenAI 兼容 `/chat/completions`；失败自动回退原生标题。 | 首轮、子会话、预览、重新命名各 1 次请求；开启任务结束更新后，每个新任务完成再评估 1 次，由自定义服务计费。 |
 
 - **自定义配置**：在设置页填写模型 URL（完整 `/chat/completions` 或 Base URL，如 `https://api.openai.com/v1`）、API Key（可选）、模型 ID 和推理强度（原生下拉：关闭 / 低 / 中 / 高；关闭省略，其余发送对应的 `reasoning_effort`）。它独立于当前会话模型；未写协议时远端默认 HTTPS、回环地址默认 HTTP。
-- **任务结束时更新标题**（自定义模式，`autoUpdate` 默认开）：每个新任务完成调用 1 次，模型回 `KEEP` 保持原标题，否则更新；过长、重复或照抄报错串的标题会被收紧，同一任务不重复调用。本地模式不做语义级自动更新。
+- **任务结束时更新标题**（自定义模式，`autoUpdate` 默认开）：每个新任务完成调用 1 次，只评估上次评估后新增的任务对话，不再把会话最初的请求当作原文反复注入；旧版没有进度记录时跳过最初一轮。模型回 `KEEP` 保持原标题，否则更新；过长、重复或照抄报错串的标题会被收紧，同一任务及其追问、细节补充不重复改写。本地模式不做语义级自动更新。
 - **手动标题受保护**：后台自动流程只改自动标题，手动改过的标题不会被覆盖；清空标题或回退为 `New session - …` / `Child session - …` 后重新接管。Antigravity 等外部派发器创建会话时预置的任务名算临时标题，不是人工改名，自定义模式任务结束照常评估。
 - **设置页其他入口**：「标题预览」用已保存设置检查效果（本地零调用格式化，自定义调用 1 次模型）；「最近决策」保留最近 200 次已改 / 未改 / 失败记录，含前后标题、触发原因、时间与会话标识，每页 5 条；「模型消耗」按今日 / 近 7 天 / 近 30 天 / 全部查看；「恢复默认」移除配置覆盖并清除系统钥匙串中的 API Key。
 

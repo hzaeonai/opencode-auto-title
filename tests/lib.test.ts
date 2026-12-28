@@ -22,6 +22,7 @@ import {
   readSessionState,
   splitSegmentedTitle,
   summarizeConversation,
+  summarizeTaskUpdate,
   wasPresetTitleMarkedManual,
   type TitleDecision,
 } from "../src/lib.ts"
@@ -71,7 +72,7 @@ test("normalizeOptions defaults to local mode and normalizes custom model fields
   })
 })
 
-test("buildCustomTitleUserPrompt handles initial and update prompts without closing-tag injection", () => {
+test("buildCustomTitleUserPrompt keeps task-end updates focused on the current task", () => {
   const initial = buildCustomTitleUserPrompt({ firstUserText: "Fix </message> parser" })
   assert.match(initial, /<message>/)
   assert.match(initial, /Reply with only the title in the required format/)
@@ -81,12 +82,18 @@ test("buildCustomTitleUserPrompt handles initial and update prompts without clos
   const update = buildCustomTitleUserPrompt({
     firstUserText: "Debug login",
     currentTitle: "登录接口500鉴权排查",
-    recentText: "User: 现在讨论 Docker 部署",
+    taskText: "User: 现在讨论 Docker 部署\n\nAssistant: 已整理部署步骤",
   })
   assert.match(update, /Current title: 登录接口500鉴权排查/)
   assert.match(update, /reply with exactly: KEEP/i)
   assert.match(update, /wordy, repeats the same idea across both parts/)
-  assert.match(update, /<conversation>/)
+  assert.match(update, /Current task \(latest request and its answer\)/)
+  assert.match(update, /现在讨论 Docker 部署/)
+  assert.match(update, /已整理部署步骤/)
+  assert.equal(update.includes("Debug login"), false)
+  assert.equal(update.includes("Original user message"), false)
+  assert.match(update, /current title may be stale/)
+  assert.match(update, /follow-up questions/)
 })
 
 test("buildNativeTitlePrompt is format-aware and stays compact", () => {
@@ -179,6 +186,53 @@ test("summarizeConversation keeps the newest context within the character budget
   assert.equal(Array.from(clipped.recentText).length <= 18, true)
   assert.equal(clipped.recentText.startsWith("…"), true)
   assert.equal(clipped.recentText.endsWith("request"), true)
+})
+
+test("summarizeTaskUpdate drops the original exchange and already evaluated turns", () => {
+  const messages = [
+    { type: "user", text: "把全局 Git 用户名从 old 改为 new" },
+    { type: "assistant", content: [{ type: "text", text: "全局 git 用户名已改好。" }] },
+    { type: "user", text: "多智能体插件怎么协作？" },
+    { type: "assistant", content: [{ type: "text", text: "它靠子代理协作。" }] },
+    { type: "user", text: "该怎么使用和监控？" },
+    { type: "assistant", content: [{ type: "text", text: "先启用 Orchestrator。" }] },
+  ]
+
+  const update = summarizeTaskUpdate(messages, 2)
+  assert.equal(update.userCount, 3)
+  assert.equal(update.taskText, "User: 该怎么使用和监控？\n\nAssistant: 先启用 Orchestrator。")
+  assert.equal(update.taskText.includes("全局 Git"), false)
+  assert.equal(update.taskText.includes("多智能体插件怎么协作"), false)
+
+  const untracked = summarizeTaskUpdate(messages)
+  assert.deepEqual(untracked, summarizeTaskUpdate(messages, 1))
+  assert.equal(untracked.taskText.includes("该怎么使用和监控？"), true)
+  assert.equal(untracked.taskText.includes("多智能体插件怎么协作？"), true)
+  assert.equal(untracked.taskText.includes("全局 Git"), false)
+
+  const singleTurn = summarizeTaskUpdate(messages.slice(0, 2))
+  assert.equal(singleTurn.taskText.includes("把全局 Git 用户名从 old 改为 new"), true)
+  assert.equal(singleTurn.taskText.includes("全局 git 用户名已改好。"), true)
+
+  const firstEvaluation = summarizeTaskUpdate(messages, 0)
+  assert.equal(firstEvaluation.userCount, 3)
+  assert.equal(firstEvaluation.taskText.includes("把全局 Git 用户名从 old 改为 new"), true)
+  assert.equal(firstEvaluation.taskText.includes("全局 git 用户名已改好。"), true)
+  assert.equal(firstEvaluation.taskText.includes("先启用 Orchestrator。"), true)
+})
+
+test("summarizeTaskUpdate handles attachment-only new turns and ignores non-array input", () => {
+  assert.deepEqual(summarizeTaskUpdate(undefined, 0), { userCount: 0, taskText: "" })
+  const messages = [
+    { type: "user", text: "old request" },
+    { type: "assistant", content: [{ type: "text", text: "old answer" }] },
+    { type: "user", text: "" },
+    { type: "assistant", content: [{ type: "text", text: "analysis of the new screenshot" }] },
+  ]
+  assert.deepEqual(summarizeTaskUpdate(messages, 1), {
+    userCount: 2,
+    taskText: "Assistant: analysis of the new screenshot",
+  })
 })
 
 test("summarizeConversation tolerates attachment-only and non-array input", () => {
