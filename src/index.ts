@@ -61,6 +61,56 @@ function setRuntimeApiKey(value: string): void {
   ;(globalThis as unknown as Record<symbol, unknown>)[RUNTIME_API_KEY_SLOT] = value
 }
 
+interface PendingLocalUpdate {
+  title: string
+  userCount?: number
+  lastUserID?: string | null
+}
+
+interface PendingTitleRuntime {
+  nativeTitle: Map<string, number>
+  userCount: Map<string, number>
+  localUpdate: Map<string, PendingLocalUpdate>
+  nativeDecision: Map<string, { mode: TitleMode; model: string; reason: string }>
+}
+
+const PENDING_TITLE_SLOT = Symbol.for("opencode-auto-title.pendingTitles")
+
+// The host may deliver a session event to another workspace plugin instance in this process.
+// Share title-provenance markers so an auto title is never mistaken for a human rename there.
+function getPendingTitleRuntime(): PendingTitleRuntime {
+  const slot = globalThis as unknown as Record<symbol, PendingTitleRuntime | undefined>
+  slot[PENDING_TITLE_SLOT] ??= {
+    nativeTitle: new Map(),
+    userCount: new Map(),
+    localUpdate: new Map(),
+    nativeDecision: new Map(),
+  }
+  return slot[PENDING_TITLE_SLOT]!
+}
+
+interface SharedWriteRuntime {
+  decisions: Promise<void>
+  usage: Promise<void>
+  decisionSeq: number
+  states: Map<string, Promise<void>>
+}
+
+const SHARED_WRITE_SLOT = Symbol.for("opencode-auto-title.sharedWrites")
+
+// Workspace plugins share one KV store, so read-modify-write for process-wide records must be
+// serialized process-wide. Per-instance caches would overwrite newer records from other workspaces.
+function getSharedWriteRuntime(): SharedWriteRuntime {
+  const slot = globalThis as unknown as Record<symbol, SharedWriteRuntime | undefined>
+  let runtime = slot[SHARED_WRITE_SLOT]
+  if (!runtime) {
+    runtime = { decisions: Promise.resolve(), usage: Promise.resolve(), decisionSeq: 0, states: new Map() }
+    slot[SHARED_WRITE_SLOT] = runtime
+  }
+  runtime.states ??= new Map()
+  return runtime
+}
+
 function sessionStateKey(sessionID: string): string {
   return `${SESSION_STATE_PREFIX}${sessionID}`
 }
@@ -302,71 +352,67 @@ export default Plugin.define({
       return candidateWorkspaceID === pluginWorkspaceID
     }
 
-    const states = new Map<string, SessionState | null>()
-    const persistChains = new Map<string, Promise<void>>()
-
-    let decisionCache: TitleDecision[] | undefined
-    let decisionSeq = 0
-    let decisionWrites: Promise<void> = Promise.resolve()
-
-    const loadDecisions = async (): Promise<TitleDecision[]> => {
-      if (decisionCache) return decisionCache
+    const readDecisions = async (): Promise<TitleDecision[]> => {
       try {
-        decisionCache = normalizeDecisions(await ctx.storage.get(DECISIONS_STORAGE_KEY))
+        return normalizeDecisions(await ctx.storage.get(DECISIONS_STORAGE_KEY))
       } catch (error) {
         logError("storage.get decisions failed", errorMessage(error))
-        decisionCache = []
+        return []
       }
-      return decisionCache
     }
 
     const recordDecision = async (input: Omit<TitleDecision, "id" | "time"> & { time?: number }): Promise<void> => {
-      const list = await loadDecisions()
+      const runtime = getSharedWriteRuntime()
       const time = input.time ?? Date.now()
       const decision: TitleDecision = {
         ...input,
-        id: `${time.toString(36)}-${(decisionSeq += 1).toString(36)}`,
+        id: `${time.toString(36)}-${(runtime.decisionSeq += 1).toString(36)}`,
         time,
       }
-      const next = appendDecision(list, decision, DECISION_LIMIT)
-      decisionCache = next
-      decisionWrites = decisionWrites
+      const write = runtime.decisions
         .catch(() => undefined)
         .then(async () => {
+          let current: TitleDecision[]
+          try {
+            current = normalizeDecisions(await ctx.storage.get(DECISIONS_STORAGE_KEY))
+          } catch (error) {
+            logError("storage.get decisions failed", errorMessage(error))
+            return
+          }
+          const next = appendDecision(current, decision, DECISION_LIMIT)
           try {
             await ctx.storage.set(DECISIONS_STORAGE_KEY, next as never)
           } catch (error) {
             logError("storage.set decisions failed", errorMessage(error))
           }
         })
-      await decisionWrites
+      runtime.decisions = write
+      await write
     }
 
     const loadState = async (sessionID: string): Promise<SessionState | undefined> => {
-      if (states.has(sessionID)) return states.get(sessionID) ?? undefined
       let raw: unknown
       try {
         raw = await ctx.storage.get(sessionStateKey(sessionID))
       } catch (error) {
         logError("storage.get failed", sessionID, errorMessage(error))
+        return undefined
       }
-      const parsed = readState(raw)
-      states.set(sessionID, parsed ?? null)
-      return parsed
+      return readState(raw)
     }
 
     const saveState = (sessionID: string, state: SessionState | undefined): void => {
-      states.set(sessionID, state ?? null)
-      const previous = persistChains.get(sessionID) ?? Promise.resolve()
+      const snapshot = state ? { ...state } : undefined
+      const runtime = getSharedWriteRuntime()
+      const previous = runtime.states.get(sessionID) ?? Promise.resolve()
       const chain = previous
         .catch(() => undefined)
         .then(async () => {
-          const current = states.get(sessionID)
-          if (current) await ctx.storage.set(sessionStateKey(sessionID), current as never)
+          if (snapshot) await ctx.storage.set(sessionStateKey(sessionID), snapshot as never)
           else await ctx.storage.remove(sessionStateKey(sessionID))
         })
         .catch((error) => logError("storage.write failed", sessionID, errorMessage(error)))
-      persistChains.set(sessionID, chain)
+      runtime.states.set(sessionID, chain)
     }
 
     const fetchSession = async (sessionID: string): Promise<RuntimeSession | undefined> => {
@@ -406,6 +452,7 @@ export default Plugin.define({
       title: string,
       state: SessionState | undefined,
       userCount?: number,
+      lastUserID?: string | null,
     ): void => {
       const now = Date.now()
       const next: SessionState = {
@@ -416,31 +463,38 @@ export default Plugin.define({
       }
       const count = typeof userCount === "number" ? userCount : state?.lastUserCount
       if (typeof count === "number") next.lastUserCount = Math.max(0, Math.round(count))
+      if (typeof lastUserID === "string" && lastUserID.trim()) next.lastUserID = lastUserID.trim()
+      else if (lastUserID === undefined && state?.lastUserID) next.lastUserID = state.lastUserID
       saveState(sessionID, next)
     }
 
     /** Provenance maps keep track of auto-generated vs manual titles without extra model calls. */
-    const pendingNativeTitle = new Map<string, number>()
-    const pendingUserCount = new Map<string, number>()
-    const pendingLocalUpdate = new Map<string, { title: string; userCount?: number }>()
-    const pendingNativeDecision = new Map<string, { mode: TitleMode; model: string; reason: string }>()
+    const pending = getPendingTitleRuntime()
+    const pendingNativeTitle = pending.nativeTitle
+    const pendingUserCount = pending.userCount
+    const pendingLocalUpdate = pending.localUpdate
+    const pendingNativeDecision = pending.nativeDecision
 
     const applyLocalTitle = async (
       sessionID: string,
       title: string,
       expectedCurrent: string,
       userCount?: number,
+      lastUserID?: string | null,
+      allowManual = false,
     ): Promise<boolean> => {
       if (disposedRef.value || isUntitledTitle(title)) return false
       const fresh = await fetchSession(sessionID)
       if (!fresh || !sameLocation(fresh.location)) return false
       if (currentTitle(fresh) !== expectedCurrent) return false
+      const before = await loadState(sessionID)
+      if (before?.manual && !allowManual) return false
       if (title === expectedCurrent) {
-        markAuto(sessionID, title, await loadState(sessionID), userCount)
+        markAuto(sessionID, title, before, userCount, lastUserID)
         return true
       }
 
-      pendingLocalUpdate.set(sessionID, { title, userCount })
+      pendingLocalUpdate.set(sessionID, { title, userCount, lastUserID })
       try {
         await ctx.session.update({ sessionID: asSessionId(sessionID), title })
       } catch (error) {
@@ -451,7 +505,8 @@ export default Plugin.define({
 
       if (pendingLocalUpdate.get(sessionID)?.title === title) pendingLocalUpdate.delete(sessionID)
       const latest = await loadState(sessionID)
-      if (latest?.autoTitle !== title) markAuto(sessionID, title, latest, userCount)
+      if (latest?.manual && !allowManual) return false
+      if (latest?.autoTitle !== title) markAuto(sessionID, title, latest, userCount, lastUserID)
       return true
     }
 
@@ -503,7 +558,7 @@ export default Plugin.define({
       const localPending = pendingLocalUpdate.get(sessionID)
       if (localPending?.title === clean) {
         pendingLocalUpdate.delete(sessionID)
-        markAuto(sessionID, clean, state, localPending.userCount)
+        markAuto(sessionID, clean, state, localPending.userCount, localPending.lastUserID)
         log("auto-title", sessionID, JSON.stringify(clean))
         return
       }
@@ -561,37 +616,39 @@ export default Plugin.define({
       markManual(sessionID, state)
     }
 
-    let usageCache: UsageStore | undefined
-    let usageWrite: Promise<void> = Promise.resolve()
-
-    const loadUsageStore = async (): Promise<UsageStore> => {
-      if (usageCache) return usageCache
-      let next = emptyUsageStore()
+    const readUsageStore = async (): Promise<UsageStore> => {
       try {
-        next = normalizeUsageStore(await ctx.storage.get(USAGE_STORAGE_KEY))
+        return normalizeUsageStore(await ctx.storage.get(USAGE_STORAGE_KEY))
       } catch {
-        // Usage accounting is best-effort and must never break title generation.
+        return emptyUsageStore()
       }
-      usageCache = next
-      return next
     }
 
-    const persistUsage = (store: UsageStore): Promise<void> => {
-      const snapshot = JSON.parse(JSON.stringify(store)) as UsageStore
-      usageWrite = usageWrite
+    const persistUsage = (call: UsageCall): Promise<void> => {
+      const runtime = getSharedWriteRuntime()
+      const write = runtime.usage
         .catch(() => undefined)
         .then(async () => {
-          await ctx.storage.set(USAGE_STORAGE_KEY, snapshot as never)
+          let store: UsageStore
+          try {
+            store = normalizeUsageStore(await ctx.storage.get(USAGE_STORAGE_KEY))
+          } catch {
+            return
+          }
+          const next = recordUsage(store, call)
+          try {
+            await ctx.storage.set(USAGE_STORAGE_KEY, next as never)
+          } catch {
+            // Usage accounting is best-effort and must never break title generation.
+          }
         })
-      return usageWrite.catch(() => undefined)
+      runtime.usage = write
+      return write
     }
 
     const recordUsageCall = async (call: UsageCall): Promise<void> => {
       try {
-        const store = await loadUsageStore()
-        const next = recordUsage(store, call)
-        usageCache = next
-        await persistUsage(next)
+        await persistUsage(call)
       } catch {
         // Statistics are independent from naming results.
       }
@@ -658,12 +715,16 @@ export default Plugin.define({
           pendingUserCount.delete(sessionID)
           pendingNativeDecision.delete(sessionID)
         }
-        const evaluatedBefore =
-          typeof state?.lastUserCount === "number" ? state.lastUserCount : state?.presetTitle ? 0 : undefined
-        const summary = summarizeTaskUpdate(await fetchMessages(sessionID), evaluatedBefore)
+        const progress =
+          state && (state.lastUserCount !== undefined || state.lastUserID !== undefined)
+            ? { lastUserCount: state.lastUserCount, lastUserID: state.lastUserID, updatedAt: state.updatedAt }
+            : state?.presetTitle
+              ? { lastUserCount: 0 }
+              : undefined
+        const summary = summarizeTaskUpdate(await fetchMessages(sessionID), progress)
         if (!summary.taskText) return
         const count = Math.max(1, summary.userCount)
-        if (count <= (state?.lastUserCount ?? 0)) return
+        const lastUserID = summary.latestUserID ?? null
         try {
           const raw = await callCustomModel(
             config.custom,
@@ -672,9 +733,16 @@ export default Plugin.define({
               taskText: summary.taskText,
             }),
           )
+          if (disposedRef.value) return
           const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH, { allowKeep: true })
           if (parsed.kind === "keep" || (parsed.kind === "title" && parsed.value === current)) {
-            markAuto(sessionID, current, state, count)
+            // The model call can take seconds. Revalidate the live title and provenance before
+            // recording KEEP so a concurrent human rename is never overwritten by stale state.
+            const fresh = await fetchSession(sessionID)
+            if (!fresh || !sameLocation(fresh.location) || currentTitle(fresh) !== current) return
+            const latest = await loadState(sessionID)
+            if (latest?.manual) return
+            markAuto(sessionID, current, latest, count, lastUserID)
             await recordDecision({
               sessionID,
               previousTitle: current,
@@ -691,7 +759,7 @@ export default Plugin.define({
             return
           }
           if (parsed.kind === "title") {
-            const updated = await applyLocalTitle(sessionID, parsed.value, current, count)
+            const updated = await applyLocalTitle(sessionID, parsed.value, current, count, lastUserID)
             if (updated) {
               await recordDecision({
                 sessionID,
@@ -716,6 +784,7 @@ export default Plugin.define({
             reason: "任务结束评估 · 返回格式无效，保持原标题",
           })
         } catch (error) {
+          if (disposedRef.value) return
           await recordDecision({
             sessionID,
             previousTitle: current,
@@ -799,7 +868,7 @@ export default Plugin.define({
     /** Re-run the improved local formatter for still plugin-managed titles that the old fallback mangled. */
     const repairLegacyNormalizedTitles = async (): Promise<void> => {
       if (disposedRef.value) return
-      const decisions = await loadDecisions()
+      const decisions = await readDecisions()
       const checked = new Set<string>()
       for (const decision of decisions) {
         if (checked.size >= 20) break
@@ -1022,15 +1091,9 @@ export default Plugin.define({
           })
           return { action: "keep", title: current, error: "" }
         }
-        // Explicit user action from the GUI/TUI: hand this session to automatic management.
-        if (state) {
-          saveState(sessionID, {
-            manual: false,
-            createdAt: state.createdAt,
-            updatedAt: Date.now(),
-          })
-        }
-        const updated = await applyLocalTitle(sessionID, nextTitle, current, count)
+        // Explicit user action from the GUI/TUI: only hand this session to automatic management after
+        // the rename succeeds, so a failed update never silently drops manual-title protection.
+        const updated = await applyLocalTitle(sessionID, nextTitle, current, count, undefined, true)
         if (!updated) {
           return {
             action: "error",
@@ -1107,13 +1170,13 @@ export default Plugin.define({
         const limit = Math.min(50, Math.max(1, Math.round(requested)))
         const requestedOffset = typeof input?.offset === "number" && Number.isFinite(input.offset) ? input.offset : 0
         const offset = Math.max(0, Math.round(requestedOffset))
-        const items = await loadDecisions()
+        const items = await readDecisions()
         const page = items.slice(offset, offset + limit)
         return { decisions: page, total: items.length, offset, hasMore: offset + page.length < items.length }
       },
       getUsage: async (input: any): Promise<UsageSummary> => {
         const range: UsageRange = isUsageRange(input?.range) ? input.range : "today"
-        return summarizeUsage(await loadUsageStore(), range, Date.now())
+        return summarizeUsage(await readUsageStore(), range, Date.now())
       },
     }
 
@@ -1212,7 +1275,7 @@ export default Plugin.define({
 
           if (rawEvent.type === "session.deleted") {
             if (rawEvent.location && !sameLocation(rawEvent.location)) continue
-            if (!states.has(sessionID) && !pendingNativeTitle.has(sessionID)) {
+            if (!pendingNativeTitle.has(sessionID)) {
               const persisted = await loadState(sessionID)
               if (!persisted) continue
             }
@@ -1271,7 +1334,8 @@ export default Plugin.define({
           log("hook dispose failed", errorMessage(error))
         }
       }
-      await Promise.allSettled([...persistChains.values()])
+      const runtime = getSharedWriteRuntime()
+      await Promise.allSettled([...runtime.states.values(), runtime.decisions, runtime.usage])
     }
   },
 })

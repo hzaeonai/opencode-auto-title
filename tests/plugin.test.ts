@@ -34,13 +34,20 @@ function createHarness(input: {
   hookFailures?: string[]
   location?: { directory: string; workspaceID?: string | null }
   contextMessages?: unknown[]
+  backingStorage?: Map<string, unknown>
+  customURL?: string
+  fetchGate?: Promise<void>
+  onFetch?: () => void
+  updateError?: boolean
 }) {
   const location = input.location ?? LOCATION
+  const customURL = input.customURL ?? "https://model.example/v1"
   const contextMessages = input.contextMessages ?? [
     { type: "user", text: "完成 Sourcewright 1A 的文档与源码引擎修复，并补充验证。" },
     { type: "assistant", content: [{ type: "text", text: "已完成文档与源码引擎修复。" }] },
   ]
-  const storage = new Map<string, unknown>(Object.entries(input.stored ?? {}).map(([key, value]) => [key, clone(value)]))
+  const storage =
+    input.backingStorage ?? new Map<string, unknown>(Object.entries(input.stored ?? {}).map(([key, value]) => [key, clone(value)]))
   const sessions = new Map(input.sessions.map((session) => [session.id, session]))
   const hooks = new Map<string, (event: any) => unknown>()
   const rpcHandlers = new Map<string, (input: any) => unknown>()
@@ -57,7 +64,7 @@ function createHarness(input: {
       enabled: true,
       includeChildren: true,
       autoUpdate: true,
-      custom: { url: "https://model.example/v1", model: "test-model", reasoningEffort: "off" },
+      custom: { url: customURL, model: "test-model", reasoningEffort: "off" },
     },
     location,
     storage: {
@@ -76,6 +83,7 @@ function createHarness(input: {
         return clone(contextMessages)
       },
       update: async ({ sessionID, title }: { sessionID: string; title: string }) => {
+        if (input.updateError) throw new Error("title update rejected")
         const session = sessions.get(sessionID)
         assert.ok(session)
         session.title = title
@@ -111,10 +119,14 @@ function createHarness(input: {
   }
 
   const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (_url: unknown, init?: { body?: string; headers?: Record<string, string> }) => {
+  globalThis.fetch = (async (url: unknown, init?: { body?: string; headers?: Record<string, string> }) => {
+    const target = typeof url === "string" ? url : url instanceof URL ? url.href : String(url)
+    if (input.customURL && !target.startsWith(input.customURL)) return originalFetch(url as any, init as any)
     fetchCalls += 1
     requestBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>)
     requestHeaders.push({ ...(init?.headers ?? {}) })
+    input.onFetch?.()
+    if (input.fetchGate) await input.fetchGate
     const title = input.fetchedTitles?.[fetchCalls - 1] ?? "💻 Sourcewright｜文档与源码引擎修复"
     return new Response(JSON.stringify({ choices: [{ message: { content: title } }] }), {
       status: 200,
@@ -326,6 +338,333 @@ test("task-end follow-ups evaluate only their new turn and can KEEP a still-accu
     if (typeof dispose === "function") await dispose()
   } finally {
     harness.restore()
+  }
+})
+
+test("task-end resumes after compaction even when the active user count drops", async () => {
+  const started = 1_798_420_800_000
+  const sessionID = "ses_compacted_context"
+  const staleTitle = "💻 旧任务｜标题过时"
+  const nextTitle = "💬 压缩后任务｜新主题"
+  const harness = createHarness({
+    sessions: [
+      {
+        id: sessionID,
+        title: staleTitle,
+        location: LOCATION,
+        time: { created: started, updated: started + 6_000 },
+      },
+    ],
+    stored: {
+      [`auto-title:v1:${sessionID}`]: {
+        autoTitle: staleTitle,
+        manual: false,
+        lastUserCount: 13,
+        createdAt: started + 10,
+        updatedAt: started + 100,
+      },
+    },
+    contextMessages: [
+      {
+        id: "usr_after_compaction",
+        type: "user",
+        time: { created: started + 5_000 },
+        text: "压缩完成后继续处理新任务",
+      },
+      {
+        id: "msg_after_compaction",
+        type: "assistant",
+        time: { created: started + 5_100 },
+        content: [{ type: "text", text: "已开始处理这个新任务。" }],
+      },
+    ],
+    fetchedTitles: [nextTitle],
+  })
+  try {
+    const dispose = await plugin.setup(harness.ctx)
+    assert.equal(typeof dispose, "function")
+    const idle = harness.hooks.get("experimental.idle")
+    assert.ok(idle)
+    idle({ sessionID, background: [] })
+
+    await waitFor(() => harness.sessions.get(sessionID)?.title === nextTitle, "post-compaction rename")
+    assert.equal(harness.fetchCalls, 1)
+    assert.equal(harness.updateCalls.length, 1)
+    const body = harness.requestBodies[0] as { messages?: Array<{ role: string; content: string }> }
+    const prompt = body.messages?.find((message) => message.role === "user")?.content ?? ""
+    assert.equal(prompt.includes("压缩完成后继续处理新任务"), true)
+    assert.equal(prompt.includes("已开始处理这个新任务。"), true)
+
+    const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
+    assert.equal(state.manual, false)
+    assert.equal(state.autoTitle, nextTitle)
+    assert.equal(state.lastUserCount, 1)
+    assert.equal(state.lastUserID, "usr_after_compaction")
+    if (typeof dispose === "function") await dispose()
+  } finally {
+    harness.restore()
+  }
+})
+
+test("workspace plugin instances preserve decisions and usage written by one another", async () => {
+  const started = 1_798_420_900_000
+  const shared = new Map<string, unknown>()
+  const locA = { directory: "/tmp/shared-storage-a", workspaceID: null }
+  const locB = { directory: "/tmp/shared-storage-b", workspaceID: null }
+  const sessionA = "ses_shared_a"
+  const sessionB1 = "ses_shared_b1"
+  const sessionB2 = "ses_shared_b2"
+  const titleA = "💻 项目甲｜更新标题"
+  const titleB1 = "💻 项目乙｜任务一"
+  const titleB2 = "💻 项目乙｜任务二"
+  const bContext: unknown[] = [
+    { id: "usr_b0", type: "user", time: { created: started + 1 }, text: "最初的旧请求" },
+    { id: "msg_b0", type: "assistant", time: { created: started + 2 }, content: [{ type: "text", text: "最初的处理结果。" }] },
+    { id: "usr_b1", type: "user", time: { created: started + 10 }, text: "项目乙的第一个新任务" },
+    { id: "msg_b1", type: "assistant", time: { created: started + 20 }, content: [{ type: "text", text: "已完成第一个新任务。" }] },
+  ]
+  const a = createHarness({
+    sessions: [
+      { id: sessionA, title: "待更新的甲标题", location: locA, time: { created: started, updated: started + 1_000 } },
+    ],
+    backingStorage: shared,
+    location: locA,
+    fetchedTitles: [titleA],
+  })
+  const b = createHarness({
+    sessions: [
+      { id: sessionB1, title: "待更新的乙标题一", location: locB, time: { created: started, updated: started + 1_000 } },
+      { id: sessionB2, title: "待更新的乙标题二", location: locB, time: { created: started, updated: started + 1_000 } },
+    ],
+    backingStorage: shared,
+    contextMessages: bContext,
+    customURL: "https://model-b.example/v1",
+    location: locB,
+    fetchedTitles: [titleB1, titleB2],
+  })
+  let disposeA: (() => Promise<void>) | undefined
+  let disposeB: (() => Promise<void>) | undefined
+  try {
+    disposeA = (await plugin.setup(a.ctx)) as () => Promise<void>
+    disposeB = (await plugin.setup(b.ctx)) as () => Promise<void>
+    const idleA = a.hooks.get("experimental.idle")
+    const idleB = b.hooks.get("experimental.idle")
+    assert.ok(idleA)
+    assert.ok(idleB)
+
+    idleB({ sessionID: sessionB1, background: [] })
+    await waitFor(() => {
+      const decisions = shared.get("decisions:v1") as Array<Record<string, unknown>> | undefined
+      const usage = shared.get("usage:v1") as { totals?: { requests?: number } } | undefined
+      return decisions?.length === 1 && usage?.totals?.requests === 1
+    }, "first B decision and usage")
+
+    idleA({ sessionID: sessionA, background: [] })
+    await waitFor(() => {
+      const decisions = shared.get("decisions:v1") as Array<Record<string, unknown>> | undefined
+      const usage = shared.get("usage:v1") as { totals?: { requests?: number } } | undefined
+      return (
+        decisions?.some((item) => item.sessionID === sessionA) === true &&
+        usage?.totals?.requests === 2
+      )
+    }, "A decision and usage")
+
+    bContext.push(
+      { id: "usr_b2", type: "user", time: { created: started + 30 }, text: "项目乙的第二个新任务" },
+      { id: "msg_b2", type: "assistant", time: { created: started + 40 }, content: [{ type: "text", text: "已完成第二个新任务。" }] },
+    )
+    idleB({ sessionID: sessionB2, background: [] })
+    await waitFor(() => {
+      const decisions = shared.get("decisions:v1") as Array<Record<string, unknown>> | undefined
+      return decisions?.[0]?.title === titleB2
+    }, "second B decision")
+
+    const decisions = shared.get("decisions:v1") as Array<Record<string, unknown>>
+    assert.deepEqual(
+      decisions.map((item) => item.sessionID).sort(),
+      [sessionA, sessionB1, sessionB2].sort(),
+    )
+    const usage = shared.get("usage:v1") as { totals?: { requests?: number; successes?: number } }
+    assert.equal(usage.totals?.requests, 3)
+    assert.equal(usage.totals?.successes, 3)
+  } finally {
+    if (disposeB) await disposeB()
+    if (disposeA) await disposeA()
+    b.restore()
+    a.restore()
+  }
+})
+
+test("a human rename during an in-flight KEEP evaluation stays protected", async () => {
+  const started = 1_798_421_000_000
+  const sessionID = "ses_keep_race"
+  const autoTitle = "💻 自动标题｜旧任务"
+  const manualTitle = "我的手动标题"
+  let releaseFetch: (() => void) | undefined
+  let enteredFetch: (() => void) | undefined
+  const fetchGate = new Promise<void>((resolve) => {
+    releaseFetch = resolve
+  })
+  const fetchEntered = new Promise<void>((resolve) => {
+    enteredFetch = resolve
+  })
+  const harness = createHarness({
+    sessions: [
+      { id: sessionID, title: autoTitle, location: LOCATION, time: { created: started, updated: started + 1_000 } },
+    ],
+    stored: {
+      [`auto-title:v1:${sessionID}`]: {
+        autoTitle,
+        manual: false,
+        lastUserCount: 1,
+        createdAt: started + 10,
+        updatedAt: started + 10,
+      },
+    },
+    contextMessages: [
+      { id: "usr_old", type: "user", time: { created: started + 1 }, text: "先处理旧任务" },
+      { id: "msg_old", type: "assistant", time: { created: started + 2 }, content: [{ type: "text", text: "旧任务已经完成。" }] },
+      { id: "usr_new", type: "user", time: { created: started + 3 }, text: "开始新的任务" },
+      { id: "msg_new", type: "assistant", time: { created: started + 4 }, content: [{ type: "text", text: "新任务已经处理。" }] },
+    ],
+    fetchedTitles: ["KEEP"],
+    fetchGate,
+    onFetch: () => enteredFetch?.(),
+  })
+  let dispose: (() => Promise<void>) | undefined
+  try {
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
+    const idle = harness.hooks.get("experimental.idle")
+    assert.ok(idle)
+    idle({ sessionID, background: [] })
+    await fetchEntered
+
+    const liveSession = harness.sessions.get(sessionID)
+    assert.ok(liveSession)
+    liveSession.title = manualTitle
+    liveSession.time.updated = Date.now()
+    harness.storage.set(`auto-title:v1:${sessionID}`, {
+      manual: true,
+      createdAt: started + 10,
+      updatedAt: Date.now(),
+    })
+    releaseFetch?.()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    assert.equal(harness.sessions.get(sessionID)?.title, manualTitle)
+    assert.equal(harness.updateCalls.length, 0)
+    const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
+    assert.equal(state.manual, true)
+    assert.equal(state.autoTitle, undefined)
+    assert.equal(state.lastUserCount, undefined)
+    assert.equal(harness.storage.has("decisions:v1"), false)
+  } finally {
+    releaseFetch?.()
+    if (dispose) await dispose()
+    harness.restore()
+  }
+})
+
+test("a failed manual normalization keeps the manual-title marker", async () => {
+  const started = 1_798_421_100_000
+  const sessionID = "ses_normalize_failure"
+  const manualTitle = "我的手动标题"
+  const harness = createHarness({
+    sessions: [
+      { id: sessionID, title: manualTitle, location: LOCATION, time: { created: started, updated: started + 1_000 } },
+    ],
+    stored: {
+      [`auto-title:v1:${sessionID}`]: {
+        manual: true,
+        createdAt: started + 10,
+        updatedAt: started + 10,
+      },
+    },
+    fetchedTitles: ["💻 手动标题｜规范整理"],
+    updateError: true,
+  })
+  let dispose: (() => Promise<void>) | undefined
+  try {
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
+    const result = (await harness.rpcHandlers.get("normalizeSession")!({ sessionID })) as Record<string, unknown>
+    assert.equal(result.action, "error")
+    assert.equal(harness.fetchCalls, 1)
+    assert.equal(harness.updateCalls.length, 0)
+    assert.equal(harness.sessions.get(sessionID)?.title, manualTitle)
+    const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
+    assert.equal(state.manual, true)
+    assert.equal(state.autoTitle, undefined)
+    assert.equal(harness.storage.has("decisions:v1"), false)
+  } finally {
+    if (dispose) await dispose()
+    harness.restore()
+  }
+})
+
+test("auto-title provenance is shared with another workspace plugin instance", async () => {
+  const started = Date.now() - 60_000
+  const sessionID = "ses_shared_provenance"
+  const autoTitle = "💻 Sourcewright｜文档与源码引擎修复"
+  const shared = new Map<string, unknown>()
+  let releaseFetch: (() => void) | undefined
+  let enteredFetch: (() => void) | undefined
+  const fetchGate = new Promise<void>((resolve) => {
+    releaseFetch = resolve
+  })
+  const fetchEntered = new Promise<void>((resolve) => {
+    enteredFetch = resolve
+  })
+  const a = createHarness({
+    sessions: [
+      { id: sessionID, title: "", location: LOCATION, time: { created: started, updated: started } },
+    ],
+    backingStorage: shared,
+    fetchedTitles: [autoTitle],
+    fetchGate,
+    onFetch: () => enteredFetch?.(),
+  })
+  const b = createHarness({
+    sessions: [
+      { id: sessionID, title: "", location: LOCATION, time: { created: started, updated: started } },
+    ],
+    backingStorage: shared,
+    customURL: "https://model-b.example/v1",
+    events: [{ type: "session.renamed", location: LOCATION, data: { sessionID, title: autoTitle } }],
+  })
+  let disposeA: (() => Promise<void>) | undefined
+  let disposeB: (() => Promise<void>) | undefined
+  try {
+    disposeA = (await plugin.setup(a.ctx)) as () => Promise<void>
+    const titleHook = a.hooks.get("title")
+    assert.ok(titleHook)
+    const event: { sessionID: string; system: unknown[]; result?: string } = {
+      sessionID,
+      system: [{ type: "text", text: "original native title instructions" }],
+      result: undefined,
+    }
+    const titleRun = Promise.resolve(titleHook(event))
+    await fetchEntered
+
+    disposeB = (await plugin.setup(b.ctx)) as () => Promise<void>
+    await waitFor(() => {
+      const state = shared.get(`auto-title:v1:${sessionID}`) as Record<string, unknown> | undefined
+      return state?.autoTitle === autoTitle && state.manual === false
+    }, "shared auto-title provenance")
+
+    releaseFetch?.()
+    await titleRun
+    assert.equal(event.result, autoTitle)
+    assert.equal(b.sessions.get(sessionID)?.title, autoTitle)
+    const state = shared.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
+    assert.equal(state.manual, false)
+    assert.equal(state.autoTitle, autoTitle)
+    assert.equal(state.presetTitle, undefined)
+  } finally {
+    releaseFetch?.()
+    if (disposeB) await disposeB()
+    if (disposeA) await disposeA()
+    b.restore()
+    a.restore()
   }
 })
 

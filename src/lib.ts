@@ -205,25 +205,53 @@ interface TranscriptEntry {
   readonly userNumber: number
 }
 
+interface TranscriptUser {
+  readonly id?: string
+  readonly userNumber: number
+}
+
 interface Transcript {
   readonly entries: TranscriptEntry[]
+  readonly users: TranscriptUser[]
   readonly userCount: number
   readonly firstUserIndex: number
   readonly firstUserText: string
+  readonly earliestAt?: number
+  readonly latestUserID?: string
+  readonly latestUserAt?: number
+}
+
+function messageCreatedAt(message: Record<string, unknown>): number | undefined {
+  const time = message.time
+  if (typeof time === "number" && Number.isFinite(time)) return time
+  if (!time || typeof time !== "object") return undefined
+  const created = (time as Record<string, unknown>).created
+  return typeof created === "number" && Number.isFinite(created) ? created : undefined
 }
 
 function collectTranscript(messages: unknown): Transcript {
   const list = Array.isArray(messages) ? messages : []
   const entries: TranscriptEntry[] = []
+  const users: TranscriptUser[] = []
   let userCount = 0
   let firstUserIndex = -1
   let firstUserText = ""
+  let earliestAt: number | undefined
+  let latestUserID: string | undefined
+  let latestUserAt: number | undefined
 
   for (const item of list) {
     if (!item || typeof item !== "object") continue
     const message = item as Record<string, unknown>
+    if (message.type !== "user" && message.type !== "assistant") continue
+    const createdAt = messageCreatedAt(message)
+    if (createdAt !== undefined && (earliestAt === undefined || createdAt < earliestAt)) earliestAt = createdAt
     if (message.type === "user") {
       userCount += 1
+      const id = typeof message.id === "string" && message.id.trim() ? message.id.trim() : undefined
+      users.push({ id, userNumber: userCount })
+      latestUserID = id
+      latestUserAt = createdAt
       const text = typeof message.text === "string" ? normalizeMessageText(message.text) : ""
       if (text) {
         if (firstUserIndex === -1) {
@@ -234,13 +262,11 @@ function collectTranscript(messages: unknown): Transcript {
       }
       continue
     }
-    if (message.type === "assistant") {
-      const text = extractAssistantText(message.content)
-      if (text) entries.push({ role: "assistant", text, userNumber: userCount })
-    }
+    const text = extractAssistantText(message.content)
+    if (text) entries.push({ role: "assistant", text, userNumber: userCount })
   }
 
-  return { entries, userCount, firstUserIndex, firstUserText }
+  return { entries, users, userCount, firstUserIndex, firstUserText, earliestAt, latestUserID, latestUserAt }
 }
 
 function buildTranscriptText(
@@ -294,32 +320,67 @@ export function summarizeConversation(
   }
 }
 
+export interface TaskUpdateProgress {
+  readonly lastUserCount?: number
+  readonly lastUserID?: string
+  readonly updatedAt?: number
+}
+
 export interface TaskUpdateSummary {
   readonly userCount: number
   readonly taskText: string
+  readonly latestUserID?: string
+  readonly latestUserAt?: number
+}
+
+function resolveTaskBoundary(transcript: Transcript, progress?: TaskUpdateProgress): number {
+  const anchorID = typeof progress?.lastUserID === "string" ? progress.lastUserID.trim() : ""
+  if (anchorID) {
+    const anchor = transcript.users.find((user) => user.id === anchorID)
+    return anchor ? anchor.userNumber : 0
+  }
+
+  const evaluated =
+    typeof progress?.lastUserCount === "number" && Number.isFinite(progress.lastUserCount)
+      ? Math.max(0, Math.floor(progress.lastUserCount))
+      : undefined
+  const contextReset =
+    typeof progress?.updatedAt === "number" &&
+    Number.isFinite(progress.updatedAt) &&
+    transcript.earliestAt !== undefined &&
+    transcript.earliestAt > progress.updatedAt
+
+  if (evaluated !== undefined) {
+    if (evaluated === 0) return 0
+    // Compaction can restart user numbering in a smaller active context. Legacy states without
+    // an anchor are detected by every remaining active message being newer than the last update.
+    if (contextReset || transcript.userCount <= evaluated) return contextReset ? 0 : evaluated
+    return evaluated
+  }
+
+  // Already-named sessions without progress metadata skip their first exchange, not the new task.
+  return transcript.userCount > 1 ? 1 : 0
 }
 
 /**
  * Build the task-end evaluation context from turns the plugin has not evaluated yet.
- * Already named sessions start after their initial exchange; older untracked sessions skip that exchange too.
+ * A stable user-message ID survives context renumbering; if compaction removed that anchor,
+ * the active context is evaluated from its beginning instead of being skipped forever.
  */
 export function summarizeTaskUpdate(
   messages: unknown,
-  evaluatedUserCount?: number,
+  progress?: TaskUpdateProgress,
   limits: { readonly maxRecentChars: number; readonly maxMessageChars: number } = SUMMARY_LIMITS,
 ): TaskUpdateSummary {
   const transcript = collectTranscript(messages)
-  const boundary =
-    typeof evaluatedUserCount === "number" && Number.isFinite(evaluatedUserCount)
-      ? Math.max(0, Math.floor(evaluatedUserCount))
-      : transcript.userCount > 1
-        ? 1
-        : 0
+  const boundary = resolveTaskBoundary(transcript, progress)
   const entries =
     boundary > 0 ? transcript.entries.filter((entry) => entry.userNumber > boundary) : transcript.entries
   return {
     userCount: transcript.userCount,
     taskText: buildTranscriptText(entries, limits),
+    ...(transcript.latestUserID ? { latestUserID: transcript.latestUserID } : {}),
+    ...(transcript.latestUserAt !== undefined ? { latestUserAt: transcript.latestUserAt } : {}),
   }
 }
 
@@ -996,6 +1057,8 @@ export interface SessionState {
   presetTitle?: string
   manual: boolean
   lastUserCount?: number
+  /** Stable ID of the newest user message already evaluated for task-end updates. */
+  lastUserID?: string
   createdAt: number
   updatedAt: number
 }
@@ -1015,6 +1078,9 @@ export function readSessionState(value: unknown, now: number = Date.now()): Sess
   if (typeof raw.presetTitle === "string" && raw.presetTitle.trim()) state.presetTitle = raw.presetTitle.trim()
   if (typeof raw.lastUserCount === "number" && Number.isFinite(raw.lastUserCount)) {
     state.lastUserCount = Math.max(0, Math.round(raw.lastUserCount))
+  }
+  if (typeof raw.lastUserID === "string" && raw.lastUserID.trim()) {
+    state.lastUserID = raw.lastUserID.trim().slice(0, 160)
   }
   return state
 }

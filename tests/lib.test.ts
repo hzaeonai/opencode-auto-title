@@ -198,14 +198,14 @@ test("summarizeTaskUpdate drops the original exchange and already evaluated turn
     { type: "assistant", content: [{ type: "text", text: "先启用 Orchestrator。" }] },
   ]
 
-  const update = summarizeTaskUpdate(messages, 2)
+  const update = summarizeTaskUpdate(messages, { lastUserCount: 2 })
   assert.equal(update.userCount, 3)
   assert.equal(update.taskText, "User: 该怎么使用和监控？\n\nAssistant: 先启用 Orchestrator。")
   assert.equal(update.taskText.includes("全局 Git"), false)
   assert.equal(update.taskText.includes("多智能体插件怎么协作"), false)
 
   const untracked = summarizeTaskUpdate(messages)
-  assert.deepEqual(untracked, summarizeTaskUpdate(messages, 1))
+  assert.deepEqual(untracked, summarizeTaskUpdate(messages, { lastUserCount: 1 }))
   assert.equal(untracked.taskText.includes("该怎么使用和监控？"), true)
   assert.equal(untracked.taskText.includes("多智能体插件怎么协作？"), true)
   assert.equal(untracked.taskText.includes("全局 Git"), false)
@@ -214,7 +214,7 @@ test("summarizeTaskUpdate drops the original exchange and already evaluated turn
   assert.equal(singleTurn.taskText.includes("把全局 Git 用户名从 old 改为 new"), true)
   assert.equal(singleTurn.taskText.includes("全局 git 用户名已改好。"), true)
 
-  const firstEvaluation = summarizeTaskUpdate(messages, 0)
+  const firstEvaluation = summarizeTaskUpdate(messages, { lastUserCount: 0 })
   assert.equal(firstEvaluation.userCount, 3)
   assert.equal(firstEvaluation.taskText.includes("把全局 Git 用户名从 old 改为 new"), true)
   assert.equal(firstEvaluation.taskText.includes("全局 git 用户名已改好。"), true)
@@ -222,17 +222,68 @@ test("summarizeTaskUpdate drops the original exchange and already evaluated turn
 })
 
 test("summarizeTaskUpdate handles attachment-only new turns and ignores non-array input", () => {
-  assert.deepEqual(summarizeTaskUpdate(undefined, 0), { userCount: 0, taskText: "" })
+  assert.deepEqual(summarizeTaskUpdate(undefined, { lastUserCount: 0 }), { userCount: 0, taskText: "" })
   const messages = [
     { type: "user", text: "old request" },
     { type: "assistant", content: [{ type: "text", text: "old answer" }] },
     { type: "user", text: "" },
     { type: "assistant", content: [{ type: "text", text: "analysis of the new screenshot" }] },
   ]
-  assert.deepEqual(summarizeTaskUpdate(messages, 1), {
+  assert.deepEqual(summarizeTaskUpdate(messages, { lastUserCount: 1 }), {
     userCount: 2,
     taskText: "Assistant: analysis of the new screenshot",
   })
+})
+
+test("summarizeTaskUpdate tracks the evaluated user ID and selects only later turns", () => {
+  const messages = [
+    { id: "usr_1", type: "user", time: { created: 100 }, text: "original request" },
+    { id: "msg_1", type: "assistant", time: { created: 110 }, content: [{ type: "text", text: "old answer" }] },
+    { id: "usr_2", type: "user", time: { created: 200 }, text: "second request" },
+    { id: "msg_2", type: "assistant", time: { created: 210 }, content: [{ type: "text", text: "second answer" }] },
+  ]
+  const unchanged = summarizeTaskUpdate(messages, {
+    lastUserCount: 2,
+    lastUserID: "usr_2",
+    updatedAt: 300,
+  })
+  assert.equal(unchanged.userCount, 2)
+  assert.equal(unchanged.taskText, "")
+  assert.equal(unchanged.latestUserID, "usr_2")
+  assert.equal(unchanged.latestUserAt, 200)
+
+  const followUp = [
+    ...messages,
+    { id: "usr_3", type: "user", time: { created: 400 }, text: "follow-up request" },
+    { id: "msg_3", type: "assistant", time: { created: 410 }, content: [{ type: "text", text: "follow-up answer" }] },
+  ]
+  assert.deepEqual(
+    summarizeTaskUpdate(followUp, { lastUserCount: 2, lastUserID: "usr_2", updatedAt: 300 }),
+    {
+      userCount: 3,
+      taskText: "User: follow-up request\n\nAssistant: follow-up answer",
+      latestUserID: "usr_3",
+      latestUserAt: 400,
+    },
+  )
+})
+
+test("summarizeTaskUpdate resets progress after compaction removes the anchor or renumbers legacy context", () => {
+  const compacted = [
+    { id: "usr_after", type: "user", time: { created: 500 }, text: "compacted follow-up" },
+    { id: "msg_after", type: "assistant", time: { created: 510 }, content: [{ type: "text", text: "new answer" }] },
+  ]
+  const expected = {
+    userCount: 1,
+    taskText: "User: compacted follow-up\n\nAssistant: new answer",
+    latestUserID: "usr_after",
+    latestUserAt: 500,
+  }
+  assert.deepEqual(summarizeTaskUpdate(compacted, { lastUserCount: 13, lastUserID: "usr_removed", updatedAt: 100 }), expected)
+  assert.deepEqual(summarizeTaskUpdate(compacted, { lastUserCount: 13, updatedAt: 100 }), expected)
+
+  // No new messages since the last update: legacy state remains idle rather than re-calling the model.
+  assert.equal(summarizeTaskUpdate(compacted, { lastUserCount: 13, updatedAt: 600 }).taskText, "")
 })
 
 test("summarizeConversation tolerates attachment-only and non-array input", () => {
@@ -444,8 +495,22 @@ test("session state preserves provisional preset titles separately from tracked 
     { manual: false, presetTitle: "Sourcewright 1A 文档与源码引擎修复", createdAt: 100, updatedAt: 120 },
   )
   assert.deepEqual(
-    readSessionState({ manual: false, autoTitle: "💻 插件｜修复", lastUserCount: 3, createdAt: 100, updatedAt: 200 }),
-    { manual: false, autoTitle: "💻 插件｜修复", lastUserCount: 3, createdAt: 100, updatedAt: 200 },
+    readSessionState({
+      manual: false,
+      autoTitle: "💻 插件｜修复",
+      lastUserCount: 3,
+      lastUserID: " usr_123 ",
+      createdAt: 100,
+      updatedAt: 200,
+    }),
+    {
+      manual: false,
+      autoTitle: "💻 插件｜修复",
+      lastUserCount: 3,
+      lastUserID: "usr_123",
+      createdAt: 100,
+      updatedAt: 200,
+    },
   )
 })
 
