@@ -1,6 +1,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { canResyncKey, shouldSyncAfterRead, shouldUploadKeychainSecret } from "./key-sync"
+import { resolveWindowContract } from "./compat"
 import { utf8ByteLength } from "./utf8"
 
 const RPC_ID = "opencode-auto-title"
@@ -160,7 +161,27 @@ function formatTime(timestamp: number): string {
   }
 }
 
+// Every host primitive and service method this window touches. The Desktop GUI API is
+// experimental; checking it up front turns a host rename into a disabled desktop surface
+// (server-side titles and RPC keep working) instead of a thrown window setup.
+const WINDOW_CONTRACT = {
+  primitives: ["GetService", "CreateSignal", "CreateEditor", "AddCommand", "AddSettingsPage"],
+  services: {
+    Server: ["IsLive", "RpcAsync", "Connected.Connect"],
+    Toast: ["Error", "Info", "Success"],
+    Layout: ["OpenSettings"],
+    Tabs: ["List"],
+    Menu: ["OpenAsync"],
+    Secrets: ["Available", "GetAsync", "SetAsync", "DeleteAsync"],
+  },
+}
+
 export default plugin.defineWindow((ctx) => {
+  const contract = resolveWindowContract(ctx, WINDOW_CONTRACT)
+  if (!contract.ok) {
+    console.error("[opencode-auto-title] Desktop host contract mismatch; settings UI disabled:", contract.missing.join(", "))
+    return
+  }
   const Server = ctx.GetService("Server")
   const Toast = ctx.GetService("Toast")
   const Layout = ctx.GetService("Layout")

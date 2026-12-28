@@ -29,6 +29,7 @@ import {
   type TitleMode,
 } from "./lib.ts"
 import { AutoTitleRpc } from "./rpc.ts"
+import { createSafeStorage, detectHostCapabilities, registerHostHook, registerHostRpc, resolveHostLocation } from "./compat.ts"
 import {
   USAGE_STORAGE_KEY,
   emptyUsageStore,
@@ -290,6 +291,14 @@ export default Plugin.define({
       console.error("[opencode-auto-title]", ...parts)
     }
 
+    // Probe the live host instead of assuming today's OpenCode shape. Optional surfaces
+    // (storage, hooks, events, RPC) degrade independently so one renamed API cannot stop setup.
+    const capabilities = detectHostCapabilities(ctx)
+    const storage = createSafeStorage((ctx as { storage?: unknown }).storage)
+    if (!capabilities.storage) {
+      logError("host storage is unavailable or incomplete; using in-memory settings for this process")
+    }
+
     const waitForActiveApiKey = async (timeoutMs: number): Promise<string> => {
       const deadline = Date.now() + timeoutMs
       while (!disposedRef.value) {
@@ -304,7 +313,7 @@ export default Plugin.define({
 
     const readStoredOptions = async (): Promise<Options | undefined> => {
       try {
-        const stored = await ctx.storage.get(SETTINGS_STORAGE_KEY)
+        const stored = await storage.get(SETTINGS_STORAGE_KEY)
         if (stored && typeof stored === "object" && !Array.isArray(stored)) {
           const raw = stored as Record<string, unknown>
           const rawCustom =
@@ -316,7 +325,7 @@ export default Plugin.define({
           if (legacyKey) {
             if (!getRuntimeApiKey()) setRuntimeApiKey(legacyKey)
             try {
-              await ctx.storage.set(SETTINGS_STORAGE_KEY, { ...normalized } as never)
+              await storage.set(SETTINGS_STORAGE_KEY, { ...normalized } as never)
             } catch (error) {
               logError("failed to remove legacy plaintext key:", errorMessage(error))
             }
@@ -348,7 +357,10 @@ export default Plugin.define({
       time?: { created?: number; updated?: number }
     }
 
-    const pluginLocation = ctx.location as { directory: string; workspaceID?: string | null }
+    const pluginLocation = resolveHostLocation((ctx as { location?: unknown }).location)
+    if (!capabilities.location) {
+      logError("host location is unavailable; workspace title automation is disabled until the host exposes location.directory")
+    }
     const pluginWorkspaceID = pluginLocation.workspaceID ?? undefined
 
     const sameLocation = (location: unknown): boolean => {
@@ -362,7 +374,7 @@ export default Plugin.define({
 
     const readDecisions = async (): Promise<TitleDecision[]> => {
       try {
-        return normalizeDecisions(await ctx.storage.get(DECISIONS_STORAGE_KEY))
+        return normalizeDecisions(await storage.get(DECISIONS_STORAGE_KEY))
       } catch (error) {
         logError("storage.get decisions failed", errorMessage(error))
         return []
@@ -382,14 +394,14 @@ export default Plugin.define({
         .then(async () => {
           let current: TitleDecision[]
           try {
-            current = normalizeDecisions(await ctx.storage.get(DECISIONS_STORAGE_KEY))
+            current = normalizeDecisions(await storage.get(DECISIONS_STORAGE_KEY))
           } catch (error) {
             logError("storage.get decisions failed", errorMessage(error))
             return
           }
           const next = appendDecision(current, decision, DECISION_LIMIT)
           try {
-            await ctx.storage.set(DECISIONS_STORAGE_KEY, next as never)
+            await storage.set(DECISIONS_STORAGE_KEY, next as never)
           } catch (error) {
             logError("storage.set decisions failed", errorMessage(error))
           }
@@ -401,7 +413,7 @@ export default Plugin.define({
     const loadState = async (sessionID: string): Promise<SessionState | undefined> => {
       let raw: unknown
       try {
-        raw = await ctx.storage.get(sessionStateKey(sessionID))
+        raw = await storage.get(sessionStateKey(sessionID))
       } catch (error) {
         logError("storage.get failed", sessionID, errorMessage(error))
         return undefined
@@ -416,8 +428,8 @@ export default Plugin.define({
       const chain = previous
         .catch(() => undefined)
         .then(async () => {
-          if (snapshot) await ctx.storage.set(sessionStateKey(sessionID), snapshot as never)
-          else await ctx.storage.remove(sessionStateKey(sessionID))
+          if (snapshot) await storage.set(sessionStateKey(sessionID), snapshot as never)
+          else await storage.remove(sessionStateKey(sessionID))
         })
         .catch((error) => logError("storage.write failed", sessionID, errorMessage(error)))
       runtime.states.set(sessionID, chain)
@@ -637,7 +649,7 @@ export default Plugin.define({
 
     const readUsageStore = async (): Promise<UsageStore> => {
       try {
-        return normalizeUsageStore(await ctx.storage.get(USAGE_STORAGE_KEY))
+        return normalizeUsageStore(await storage.get(USAGE_STORAGE_KEY))
       } catch {
         return emptyUsageStore()
       }
@@ -650,13 +662,13 @@ export default Plugin.define({
         .then(async () => {
           let store: UsageStore
           try {
-            store = normalizeUsageStore(await ctx.storage.get(USAGE_STORAGE_KEY))
+            store = normalizeUsageStore(await storage.get(USAGE_STORAGE_KEY))
           } catch {
             return
           }
           const next = recordUsage(store, call)
           try {
-            await ctx.storage.set(USAGE_STORAGE_KEY, next as never)
+            await storage.set(USAGE_STORAGE_KEY, next as never)
           } catch {
             // Usage accounting is best-effort and must never break title generation.
           }
@@ -945,8 +957,8 @@ export default Plugin.define({
 
     const persistOptions = async (next: Options, persist: boolean): Promise<void> => {
       const sanitized = normalizeOptions(next)
-      if (persist) await ctx.storage.set(SETTINGS_STORAGE_KEY, { ...sanitized } as never)
-      else await ctx.storage.remove(SETTINGS_STORAGE_KEY)
+      if (persist) await storage.set(SETTINGS_STORAGE_KEY, { ...sanitized } as never)
+      else await storage.remove(SETTINGS_STORAGE_KEY)
       options = sanitized
       savedSettings = persist
     }
@@ -1226,9 +1238,11 @@ export default Plugin.define({
     const registrations: Array<{ dispose: () => Promise<void> | void }> = []
 
     // Title hook: local mode reuses OpenCode's single native call; custom mode calls the configured model instead.
-    registrations.push(
-      await ctx.session.hook("title", async (event) => {
-        if (disposedRef.value || event.result !== undefined) return
+    const titleRegistration = await registerHostHook(
+      ctx.session,
+      "title",
+      async (event) => {
+        if (!event || typeof event !== "object" || disposedRef.value || event.result !== undefined) return
         const config = await effectiveOptions()
         if (!config.enabled) return
         const sessionID = String(event.sessionID)
@@ -1277,31 +1291,38 @@ export default Plugin.define({
         }
 
         pendingUserCount.set(sessionID, 1)
+        // A changed system-prompt shape leaves the host's native title request untouched.
+        if (!Array.isArray(event.system)) return
         event.system.splice(0, event.system.length, {
           type: "text",
           text: buildNativeTitlePrompt(TITLE_MAX_LENGTH),
         })
         log("native title prompt replaced", sessionID)
-      }),
+      },
+      (error) => logError("title hook registration failed; continuing without automatic title hook:", errorMessage(error)),
     )
+    if (titleRegistration) registrations.push(titleRegistration)
 
     // Zero-cost local fallback: child sessions (where native title never runs) and missing titles.
     // This hook is experimental; a host that rejects it must not prevent the title hook or RPC from loading.
-    try {
-      registrations.push(
-        await ctx.session.hook("experimental.idle", (event) => {
-          if (disposedRef.value) return
-          void handleIdle(String(event.sessionID)).catch((error) =>
-            log("local idle naming failed", errorMessage(error)),
-          )
-        }),
-      )
-    } catch (error) {
-      logError("experimental.idle hook registration failed; continuing without local idle fallback:", errorMessage(error))
-    }
+    const idleRegistration = await registerHostHook(
+      ctx.session,
+      "experimental.idle",
+      (event) => {
+        if (disposedRef.value || !event || typeof event !== "object") return
+        void handleIdle(String(event.sessionID)).catch((error) =>
+          log("local idle naming failed", errorMessage(error)),
+        )
+      },
+      (error) =>
+        logError("experimental.idle hook registration failed; continuing without local idle fallback:", errorMessage(error)),
+    )
+    if (idleRegistration) registrations.push(idleRegistration)
 
     const controller = new AbortController()
-    void (async () => {
+    if (!capabilities.eventSubscribe) {
+      logError("host event.subscribe is unavailable; session event tracking is disabled")
+    } else void (async () => {
       try {
         for await (const event of ctx.event.subscribe({
           types: ["session.created", "session.renamed", "session.deleted"],
@@ -1357,12 +1378,14 @@ export default Plugin.define({
       }
     })()
 
-    try {
-      const rpcRegistration = await ctx.rpc.register(AutoTitleRpc, rpcHandlers)
-      registrations.push(rpcRegistration)
-    } catch (error) {
-      logError("rpc registration failed", errorMessage(error))
-    }
+    // RPC powers the desktop settings page and TUI menu; losing it must not stop title automation.
+    const rpcRegistration = await registerHostRpc(
+      ctx.rpc,
+      AutoTitleRpc,
+      rpcHandlers,
+      (error) => logError("rpc registration failed", errorMessage(error)),
+    )
+    if (rpcRegistration) registrations.push(rpcRegistration)
 
     void repairLegacyNormalizedTitles().catch((error) => log("legacy title repair failed", errorMessage(error)))
     log("ready", JSON.stringify({ location: pluginLocation.directory, options, savedSettings }))

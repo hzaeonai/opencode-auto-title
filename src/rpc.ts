@@ -1,4 +1,5 @@
-import { Rpc } from "@opencode/plugin/rpc"
+import * as RpcModule from "@opencode/plugin/rpc"
+import { defineRpcCompat } from "./compat.ts"
 
 export const AUTO_TITLE_RPC_ID = "opencode-auto-title"
 
@@ -124,7 +125,7 @@ const usageOutputSchema = {
   additionalProperties: false,
 } as const
 
-export const AutoTitleRpc = Rpc.define({
+export const AutoTitleRpc = defineRpcCompat(RpcModule, {
   id: AUTO_TITLE_RPC_ID,
   methods: {
     getConfig: {

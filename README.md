@@ -93,7 +93,17 @@
 - **网络**：带 Key 的请求只允许 HTTPS 或本机回环 HTTP，回环 IPv4 必须是严格完整的 `127.0.0.0/8` 四段地址，并拒绝重定向。
 - **用量隐私**：「模型消耗」只统计插件发起的自定义模型请求，不含本地零调用复用或 OpenCode 自身其他调用；响应带 `usage` 时记录实际 token，否则按字符估算并标注，只保存每日聚合数字，不保存草稿、密钥或逐条请求内容。
 - **自定义范围与本地状态**：仅支持 OpenAI 兼容 `/chat/completions`，费用由自定义模型服务计费；用于生成标题的会话摘录会发送到该端点，请按对话数据的保密要求选择可信服务。插件会在本地 KV 的会话状态中保存有限的滚动方向里程碑（已评估轮次的短摘录，最多 12 条、2500 字符，自动裁剪，人工改名会清空），不写入决策记录或日志。
-- **实验接口**：GUI 与 hook 属 OpenCode V2 实验接口，目前已在 OpenCode 2.6.7 上验证，升级 OpenCode 后需复验。
+- **实验接口**：GUI 与 `experimental.idle` hook 属 OpenCode V2 实验接口，其余核心入口也按宿主能力动态探测，不依赖固定版本号判断。
+
+<a name="compatibility"></a>
+
+## 升级兼容策略
+
+- **已验证宿主**：OpenCode 2.6.7（`@opencode/plugin` 2.6.7，Desktop GUI contract 1.22，随包声明同步到 1.23）。包声明 `peerDependencies` 为 `>=2.6.7 <3.0.0`：2.x 次版本漂移靠运行时降级避免“一个接口改名导致整个插件加载失败”；3.0 仍需真实升级复验后才放宽范围。
+- **服务端探测**：启动时检查 `storage`、`location`、`session.get/context/update/list/hook`、`event.subscribe` 与 `rpc.register`。`title`、`experimental.idle`、事件订阅、RPC 各自独立注册失败/缺失只关闭对应能力；存储不可用时退回进程内存（设置不落盘），位置不可用时停止标题自动化而不是报错。
+- **RPC 与 hook 形状**：RPC 定义兼容 `@opencode/plugin/rpc` 的命名空间导出、默认导出和直接 `define`，缺失时只是不注册桌面 RPC；hook 注册兼容函数或 `{ dispose }` 清理句柄。标题事件不再假定 `event.system` 一定是数组，形状变化时保留宿主原生请求。
+- **桌面端**：`gui/compat.ts` 在 `plugin.defineWindow` 回调开头核对实际用到的 `ctx` 原语及 `Server/Toast/Layout/Tabs/Menu/Secrets` 方法；宿主 GUI 契约变化时只禁用本插件的桌面设置窗口，服务端与 TUI 不受影响。
+- **升级复验**：改动后运行 `npm run check`；升级 OpenCode 时先查 `@opencode/client` 生成类型里的 `@deprecated ... Removed in the next minor` 提示，再实机打开设置页、触发一次首命名和任务结束命名，并检查日志里没有 `[opencode-auto-title]` 降级告警。
 
 <a name="development"></a>
 

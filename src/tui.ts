@@ -57,6 +57,21 @@ function statusLabel(status: SessionRow["status"]): string {
 export default Plugin.define({
   id: "opencode-auto-title.tui",
   setup(context) {
+    // The TUI menu is optional sugar on top of server-side RPC. If a host changes the
+    // command, dialog, or portable-RPC surface, skip the menu instead of failing TUI load.
+    const host = context as any
+    const dialect = host.ui?.dialog
+    const hasMenuHost =
+      typeof host.client?.rpc === "function" &&
+      typeof host.keymap?.layer === "function" &&
+      typeof host.ui?.toast?.show === "function" &&
+      typeof dialect?.alert === "function" &&
+      typeof dialect?.select === "function" &&
+      typeof dialect?.prompt === "function"
+    if (!AutoTitleRpc || !hasMenuHost) {
+      console.error("[opencode-auto-title] host RPC, keymap, or dialog API is unavailable; TUI menu disabled")
+      return
+    }
     const rpc = context.client.rpc(AutoTitleRpc)
     const scoped = () => (context.location ? { location: context.location } : undefined)
 

@@ -1138,3 +1138,96 @@ test("legacy normalized auto titles are repaired without touching manual titles"
     harness.restore()
   }
 })
+
+test("setup keeps hooks alive when storage, location, events, and RPC are all unavailable", async () => {
+  const harness = createHarness({ sessions: [] })
+  delete harness.ctx.storage
+  delete harness.ctx.location
+  delete harness.ctx.event
+  delete harness.ctx.rpc
+  const logged: string[] = []
+  const originalError = console.error
+  console.error = (...parts: unknown[]) => {
+    logged.push(parts.map(String).join(" "))
+  }
+  let dispose: (() => Promise<void>) | undefined
+  try {
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
+  } finally {
+    console.error = originalError
+  }
+  try {
+    assert.equal(typeof dispose, "function")
+    assert.equal(typeof harness.hooks.get("title"), "function")
+    assert.equal(typeof harness.hooks.get("experimental.idle"), "function")
+    assert.equal(harness.rpcHandlers.size, 0)
+    assert.ok(logged.some((line) => line.includes("in-memory settings")))
+    assert.ok(logged.some((line) => line.includes("host location is unavailable")))
+    assert.ok(logged.some((line) => line.includes("event.subscribe is unavailable")))
+    assert.ok(logged.some((line) => line.includes("rpc.register is unavailable")))
+  } finally {
+    if (dispose) await dispose()
+    harness.restore()
+  }
+})
+
+test("a host without session.hook still starts RPC storage and degrades each hook independently", async () => {
+  const harness = createHarness({ sessions: [] })
+  delete harness.ctx.session.hook
+  const logged: string[] = []
+  const originalError = console.error
+  console.error = (...parts: unknown[]) => {
+    logged.push(parts.map(String).join(" "))
+  }
+  let dispose: (() => Promise<void>) | undefined
+  try {
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
+  } finally {
+    console.error = originalError
+  }
+  try {
+    assert.equal(typeof dispose, "function")
+    assert.equal(harness.hooks.size, 0)
+    const getConfig = harness.rpcHandlers.get("getConfig")
+    assert.equal(typeof getConfig, "function")
+    const config = (await getConfig!({})) as { saved: boolean; options: { mode: string } }
+    assert.equal(config.saved, false)
+    assert.equal(config.options.mode, "custom")
+    const setApiKey = harness.rpcHandlers.get("setApiKey")
+    assert.equal(typeof setApiKey, "function")
+    assert.ok(logged.some((line) => line.includes("skipped title")))
+    assert.ok(logged.some((line) => line.includes("skipped experimental.idle")))
+    await setApiKey!({ apiKey: "" })
+  } finally {
+    if (dispose) await dispose()
+    harness.restore()
+  }
+})
+
+test("title hook tolerates a host that drops the mutable system prompt array", async () => {
+  const sessionID = "ses_changed_hook_shape"
+  const harness = createHarness({
+    sessions: [
+      {
+        id: sessionID,
+        title: "新会话",
+        location: LOCATION,
+        time: { created: 1, updated: 1 },
+      },
+    ],
+  })
+  harness.ctx.options.mode = "local"
+  let dispose: (() => Promise<void>) | undefined
+  try {
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
+    const titleHook = harness.hooks.get("title")
+    assert.equal(typeof titleHook, "function")
+    await titleHook!({ sessionID, result: undefined })
+    await titleHook!({ sessionID, result: undefined, system: { changed: true } })
+    assert.equal(harness.sessions.get(sessionID)?.title, "新会话")
+    assert.equal(harness.fetchCalls, 0)
+  } finally {
+    if (dispose) await dispose()
+    harness.restore()
+  }
+})
