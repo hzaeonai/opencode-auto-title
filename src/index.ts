@@ -19,7 +19,8 @@ import {
   redactSensitiveText,
   splitSegmentedTitle,
   summarizeConversation,
-  summarizeTaskUpdate,
+  summarizeConversationDirection,
+  summarizeTaskDirection,
   wasPresetTitleMarkedManual,
   type CustomModelConfig,
   type Options,
@@ -65,6 +66,7 @@ interface PendingLocalUpdate {
   title: string
   userCount?: number
   lastUserID?: string | null
+  directionDigest?: readonly string[] | null
 }
 
 interface PendingTitleRuntime {
@@ -117,6 +119,12 @@ function sessionStateKey(sessionID: string): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function sameDirectionDigest(a?: readonly string[], b?: readonly string[]): boolean {
+  if (!a?.length && !b?.length) return true
+  if (!a || !b || a.length !== b.length) return false
+  return a.every((entry, index) => entry === b[index])
 }
 
 function customReady(custom: CustomModelConfig): boolean {
@@ -453,6 +461,7 @@ export default Plugin.define({
       state: SessionState | undefined,
       userCount?: number,
       lastUserID?: string | null,
+      directionDigest?: readonly string[] | null,
     ): void => {
       const now = Date.now()
       const next: SessionState = {
@@ -465,6 +474,8 @@ export default Plugin.define({
       if (typeof count === "number") next.lastUserCount = Math.max(0, Math.round(count))
       if (typeof lastUserID === "string" && lastUserID.trim()) next.lastUserID = lastUserID.trim()
       else if (lastUserID === undefined && state?.lastUserID) next.lastUserID = state.lastUserID
+      const digest = directionDigest === undefined ? state?.directionDigest : directionDigest
+      if (digest?.length) next.directionDigest = [...digest]
       saveState(sessionID, next)
     }
 
@@ -482,6 +493,7 @@ export default Plugin.define({
       userCount?: number,
       lastUserID?: string | null,
       allowManual = false,
+      directionDigest?: readonly string[] | null,
     ): Promise<boolean> => {
       if (disposedRef.value || isUntitledTitle(title)) return false
       const fresh = await fetchSession(sessionID)
@@ -490,11 +502,11 @@ export default Plugin.define({
       const before = await loadState(sessionID)
       if (before?.manual && !allowManual) return false
       if (title === expectedCurrent) {
-        markAuto(sessionID, title, before, userCount, lastUserID)
+        markAuto(sessionID, title, before, userCount, lastUserID, directionDigest)
         return true
       }
 
-      pendingLocalUpdate.set(sessionID, { title, userCount, lastUserID })
+      pendingLocalUpdate.set(sessionID, { title, userCount, lastUserID, directionDigest })
       try {
         await ctx.session.update({ sessionID: asSessionId(sessionID), title })
       } catch (error) {
@@ -506,7 +518,7 @@ export default Plugin.define({
       if (pendingLocalUpdate.get(sessionID)?.title === title) pendingLocalUpdate.delete(sessionID)
       const latest = await loadState(sessionID)
       if (latest?.manual && !allowManual) return false
-      if (latest?.autoTitle !== title) markAuto(sessionID, title, latest, userCount, lastUserID)
+      if (latest?.autoTitle !== title) markAuto(sessionID, title, latest, userCount, lastUserID, directionDigest)
       return true
     }
 
@@ -558,7 +570,14 @@ export default Plugin.define({
       const localPending = pendingLocalUpdate.get(sessionID)
       if (localPending?.title === clean) {
         pendingLocalUpdate.delete(sessionID)
-        markAuto(sessionID, clean, state, localPending.userCount, localPending.lastUserID)
+        markAuto(
+          sessionID,
+          clean,
+          state,
+          localPending.userCount,
+          localPending.lastUserID,
+          localPending.directionDigest,
+        )
         log("auto-title", sessionID, JSON.stringify(clean))
         return
       }
@@ -721,16 +740,30 @@ export default Plugin.define({
             : state?.presetTitle
               ? { lastUserCount: 0 }
               : undefined
-        const summary = summarizeTaskUpdate(await fetchMessages(sessionID), progress)
-        if (!summary.taskText) return
-        const count = Math.max(1, summary.userCount)
-        const lastUserID = summary.latestUserID ?? null
+        const direction = summarizeTaskDirection(
+          await fetchMessages(sessionID),
+          progress,
+          state?.directionDigest,
+        )
+        if (!direction.taskText) {
+          // No model call is needed when no new task completed, but keep a first rolling digest
+          // for existing auto-managed sessions so a later compaction cannot erase their history.
+          if (direction.digest.length && !sameDirectionDigest(state?.directionDigest, direction.digest)) {
+            const latest = await loadState(sessionID)
+            if (latest && !latest.manual) {
+              saveState(sessionID, { ...latest, directionDigest: direction.digest })
+            }
+          }
+          return
+        }
+        const count = Math.max(1, direction.userCount)
+        const lastUserID = direction.latestUserID ?? null
         try {
           const raw = await callCustomModel(
             config.custom,
             buildCustomTitleUserPrompt({
               currentTitle: current,
-              taskText: summary.taskText,
+              directionText: direction.directionText,
             }),
           )
           if (disposedRef.value) return
@@ -742,7 +775,7 @@ export default Plugin.define({
             if (!fresh || !sameLocation(fresh.location) || currentTitle(fresh) !== current) return
             const latest = await loadState(sessionID)
             if (latest?.manual) return
-            markAuto(sessionID, current, latest, count, lastUserID)
+            markAuto(sessionID, current, latest, count, lastUserID, direction.digest)
             await recordDecision({
               sessionID,
               previousTitle: current,
@@ -759,7 +792,15 @@ export default Plugin.define({
             return
           }
           if (parsed.kind === "title") {
-            const updated = await applyLocalTitle(sessionID, parsed.value, current, count, lastUserID)
+            const updated = await applyLocalTitle(
+              sessionID,
+              parsed.value,
+              current,
+              count,
+              lastUserID,
+              false,
+              direction.digest,
+            )
             if (updated) {
               await recordDecision({
                 sessionID,
@@ -1010,7 +1051,9 @@ export default Plugin.define({
         const config = await effectiveOptions()
         const current = currentTitle(session)
         const state = await loadState(sessionID)
-        const summary = summarizeConversation(await fetchMessages(sessionID))
+        const messages = await fetchMessages(sessionID)
+        const summary = summarizeConversation(messages)
+        const direction = summarizeConversationDirection(messages, state?.directionDigest)
         const rawSource = summary.firstUserText || summary.recentText
         const count = Math.max(1, summary.userCount)
 
@@ -1025,11 +1068,11 @@ export default Plugin.define({
           decisionReason = "手动规范 · 模型更新标题"
           try {
             const raw = await callCustomModel(
-            config.custom,
-            buildCustomTitleUserPrompt({
+              config.custom,
+              buildCustomTitleUserPrompt({
                 firstUserText: rawSource || current,
                 currentTitle: current || undefined,
-                recentText: current ? summary.recentText : undefined,
+                directionText: current ? direction.directionText : undefined,
               }),
             )
             const parsed = parseSegmentedTitleResponse(raw, TITLE_MAX_LENGTH, { allowKeep: Boolean(current) })

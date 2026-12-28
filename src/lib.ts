@@ -108,24 +108,25 @@ function sanitizePromptBlock(value: string): string {
 export function buildCustomTitleUserPrompt(input: {
   readonly firstUserText?: string
   readonly currentTitle?: string
-  readonly recentText?: string
-  readonly taskText?: string
+  readonly directionText?: string
 }): string {
   const current = input.currentTitle?.trim()
   if (current) {
-    const source = input.taskText ?? input.recentText
-    const task = source?.trim() ? sanitizePromptBlock(source) : "(No current task messages.)"
+    const source = input.directionText
+    const direction = source?.trim() ? sanitizePromptBlock(source) : "(No conversation content.)"
     return `Current title: ${clipText(current, 100)}
 
-Decide whether the current title accurately names the user's current task in the required concise icon + segmented format. The current title may be stale; do not treat it or earlier topics as the task.
-- If it already names the current task clearly and accurately, and follows the icon + "｜" format, reply with exactly: KEEP
-- If it is missing the icon or "｜" segments, is inaccurate, names an earlier or superseded topic, or the task has genuinely shifted, reply with only a better title in the required format.
+Decide whether the current title accurately captures the overall direction of this conversation in the required concise icon + segmented format. The current title is only a candidate and may be stale or biased; judge it from the conversation brief, not from the title itself.
+- If it already names the main direction clearly and accurately, and follows the icon + "｜" format, reply with exactly: KEEP
+- If it is missing the icon or "｜" segments, is inaccurate, names an earlier or superseded topic, or the main direction has genuinely shifted, reply with only a better title in the required format.
 - Replace it if it is wordy, repeats the same idea across both parts, copies a raw error or identifier, or exceeds the concise style; the new title must keep the meaning and be shorter and clearer.
-- Keep the title stable for follow-up questions, extra detail, or minor progress on the same task. Never explain.
+- Name the conversation's main direction across turns: use the earlier milestones for continuity and the recent exchanges to see where it is heading now. Later turns are stronger evidence than earlier ones.
+- Do not title it after just the last question or after one early task. A long or repeated early topic that has been superseded must not dominate the overall direction.
+- Prefer one concise umbrella theme for related tasks; do not list subtopics. Keep the title stable for follow-ups, extra detail, or incremental progress while the same main direction continues; a new sub-question alone is not a direction shift. Never explain.
 
-Current task (latest request and its answer):
+Conversation direction brief (chronological; compact earlier milestones followed by recent exchanges):
 <conversation>
-${task}
+${direction}
 </conversation>
 
 Reply with only KEEP or the new title.`
@@ -379,6 +380,238 @@ export function summarizeTaskUpdate(
   return {
     userCount: transcript.userCount,
     taskText: buildTranscriptText(entries, limits),
+    ...(transcript.latestUserID ? { latestUserID: transcript.latestUserID } : {}),
+    ...(transcript.latestUserAt !== undefined ? { latestUserAt: transcript.latestUserAt } : {}),
+  }
+}
+
+export interface DirectionLimits {
+  readonly maxDigestEntries: number
+  readonly maxDigestEntryChars: number
+  readonly maxDigestChars: number
+  readonly maxRecentTurns: number
+  readonly maxRecentChars: number
+  readonly maxMessageChars: number
+}
+
+/**
+ * A bounded rolling brief: a compact milestone per evaluated turn survives compaction, while the
+ * newest turns are included as a richer window. The earliest request is never the sole anchor.
+ */
+export const DIRECTION_LIMITS: DirectionLimits = Object.freeze({
+  maxDigestEntries: 12,
+  maxDigestEntryChars: 200,
+  maxDigestChars: 2_500,
+  maxRecentTurns: 4,
+  maxRecentChars: 3_000,
+  maxMessageChars: 900,
+})
+
+export interface ConversationDirectionSummary {
+  readonly userCount: number
+  readonly directionText: string
+  readonly digest: string[]
+}
+
+export interface TaskDirectionSummary extends ConversationDirectionSummary {
+  /** Only the turns after the previous evaluation; empty means there is no new task to evaluate. */
+  readonly taskText: string
+  readonly latestUserID?: string
+  readonly latestUserAt?: number
+}
+
+function compactDigestText(value: string): string {
+  return normalizeMessageText(value).replace(/\s+/g, " ").trim()
+}
+
+function normalizeDigestEntries(value: unknown, limits: DirectionLimits = DIRECTION_LIMITS): string[] {
+  if (!Array.isArray(value)) return []
+  const maxChars = Math.max(24, Math.floor(limits.maxDigestEntryChars))
+  const entries: string[] = []
+  for (const item of value) {
+    if (typeof item !== "string") continue
+    const compact = compactDigestText(item)
+    if (!compact) continue
+    entries.push(clipText(compact, maxChars))
+  }
+  return entries
+}
+
+function buildMilestoneLine(entries: readonly TranscriptEntry[], limits: DirectionLimits): string {
+  const maxChars = Math.max(24, Math.floor(limits.maxDigestEntryChars))
+  const userTexts = entries
+    .filter((entry) => entry.role === "user")
+    .map((entry) => compactDigestText(entry.text))
+    .filter(Boolean)
+  const assistantTexts = entries
+    .filter((entry) => entry.role === "assistant")
+    .map((entry) => compactDigestText(entry.text))
+    .filter(Boolean)
+  const assistant = assistantTexts.at(-1) ?? ""
+  if (!userTexts.length && !assistant) return ""
+
+  let userPart = ""
+  if (userTexts.length) {
+    const assistantPrefix = " → Assistant: "
+    const assistantBudget = assistant ? Math.max(16, Math.floor(maxChars * 0.32)) : 0
+    const userBudget = Math.max(
+      8,
+      maxChars - "User: ".length - (assistant ? assistantPrefix.length + assistantBudget : 0),
+    )
+    const first = userTexts[0]!
+    const last = userTexts.at(-1)!
+    if (userTexts.length === 1 || first === last) {
+      userPart = clipText(first, userBudget)
+    } else {
+      const separator = " … "
+      const half = Math.max(4, Math.floor((userBudget - separator.length) / 2))
+      userPart = `${clipText(first, half)}${separator}${clipText(last, Math.max(4, userBudget - half - separator.length))}`
+    }
+  }
+  const assistantPart =
+    assistant && userPart ? clipText(assistant, Math.max(16, Math.floor(maxChars * 0.32))) : clipText(assistant, maxChars)
+
+  if (userPart && assistantPart) return clipText(`User: ${userPart} → Assistant: ${assistantPart}`, maxChars)
+  if (userPart) return clipText(`User: ${userPart}`, maxChars)
+  if (assistantPart) return clipText(`Assistant: ${assistantPart}`, maxChars)
+  return ""
+}
+
+function collectMilestones(entries: readonly TranscriptEntry[], limits: DirectionLimits): string[] {
+  const groups = new Map<number, TranscriptEntry[]>()
+  for (const entry of entries) {
+    const group = groups.get(entry.userNumber)
+    if (group) group.push(entry)
+    else groups.set(entry.userNumber, [entry])
+  }
+  const milestones: string[] = []
+  for (const group of groups.values()) {
+    const line = buildMilestoneLine(group, limits)
+    if (line) milestones.push(line)
+  }
+  return milestones
+}
+
+function capDigestEntries(value: unknown, limits: DirectionLimits): string[] {
+  const entries = normalizeDigestEntries(value, limits)
+  const maxEntries = Math.max(1, Math.floor(limits.maxDigestEntries))
+  const maxChars = Math.max(24, Math.floor(limits.maxDigestChars))
+  const kept: string[] = []
+  let chars = 0
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (kept.length >= maxEntries) break
+    const entry = entries[index]!
+    const cost = Array.from(entry).length + (kept.length ? 1 : 0)
+    if (chars + cost > maxChars) break
+    kept.push(entry)
+    chars += cost
+  }
+  return kept.reverse()
+}
+
+function recentCutoff(userCount: number, limits: DirectionLimits): number {
+  const maxTurns = Math.max(1, Math.floor(limits.maxRecentTurns))
+  return Math.max(1, userCount - maxTurns + 1)
+}
+
+function buildRecentWindow(transcript: Transcript, limits: DirectionLimits): string {
+  const cutoff = recentCutoff(transcript.userCount, limits)
+  const recentEntries =
+    transcript.userCount > 0
+      ? transcript.entries.filter((entry) => entry.userNumber >= cutoff)
+      : transcript.entries
+  return buildTranscriptText(recentEntries, {
+    maxRecentChars: Math.max(1, Math.floor(limits.maxRecentChars)),
+    maxMessageChars: Math.max(1, Math.floor(limits.maxMessageChars)),
+  })
+}
+
+function buildEarlierMilestones(
+  transcript: Transcript,
+  previousDigest: readonly string[],
+  limits: DirectionLimits,
+): string[] {
+  if (previousDigest.length) return [...previousDigest]
+  const cutoff = recentCutoff(transcript.userCount, limits)
+  const older = transcript.entries.filter((entry) => entry.userNumber > 0 && entry.userNumber < cutoff)
+  return capDigestEntries(collectMilestones(older, limits), limits)
+}
+
+function formatDirectionText(earlier: readonly string[], recent: string): string {
+  const sections: string[] = []
+  if (earlier.length) {
+    sections.push(
+      `Earlier milestones (compressed from earlier turns; background only, not necessarily the current direction):\n${earlier
+        .map((line) => `- ${line}`)
+        .join("\n")}`,
+    )
+  }
+  if (recent.trim()) {
+    sections.push(
+      `Recent exchanges (chronological; the last turns are the strongest evidence of the current direction):\n${recent}`,
+    )
+  }
+  return sections.join("\n\n")
+}
+
+/** Build the full-conversation brief for manual normalization without adding model calls. */
+export function summarizeConversationDirection(
+  messages: unknown,
+  previousDigest?: readonly string[],
+  limits: DirectionLimits = DIRECTION_LIMITS,
+): ConversationDirectionSummary {
+  const transcript = collectTranscript(messages)
+  const stored = capDigestEntries(previousDigest, limits)
+  const earlier = buildEarlierMilestones(transcript, stored, limits)
+  const recent = buildRecentWindow(transcript, limits)
+  const digest = stored.length
+    ? stored
+    : capDigestEntries(collectMilestones(transcript.entries, limits), limits)
+  return {
+    userCount: transcript.userCount,
+    directionText: formatDirectionText(earlier, recent),
+    digest,
+  }
+}
+
+/**
+ * Build the task-end evaluation brief. Progress still selects only unevaluated turns, but the
+ * model receives the conversation's rolling mainline plus a recent multi-turn window, never just
+ * the newest question and never the entire raw transcript.
+ */
+export function summarizeTaskDirection(
+  messages: unknown,
+  progress?: TaskUpdateProgress,
+  previousDigest?: readonly string[],
+  limits: DirectionLimits = DIRECTION_LIMITS,
+): TaskDirectionSummary {
+  const transcript = collectTranscript(messages)
+  const boundary = resolveTaskBoundary(transcript, progress)
+  const newEntries =
+    boundary > 0 ? transcript.entries.filter((entry) => entry.userNumber > boundary) : transcript.entries
+  const stored = capDigestEntries(previousDigest, limits)
+  const earlier = buildEarlierMilestones(transcript, stored, limits)
+  const recent = buildRecentWindow(transcript, limits)
+
+  const priorMilestones = stored.length
+    ? stored
+    : boundary > 0
+      ? collectMilestones(
+          transcript.entries.filter((entry) => entry.userNumber > 0 && entry.userNumber <= boundary),
+          limits,
+        )
+      : []
+  const newMilestones = collectMilestones(newEntries, limits)
+  const digest = capDigestEntries([...priorMilestones, ...newMilestones], limits)
+
+  return {
+    userCount: transcript.userCount,
+    taskText: buildTranscriptText(newEntries, {
+      maxRecentChars: Math.max(1, Math.floor(limits.maxRecentChars)),
+      maxMessageChars: Math.max(1, Math.floor(limits.maxMessageChars)),
+    }),
+    directionText: formatDirectionText(earlier, recent),
+    digest,
     ...(transcript.latestUserID ? { latestUserID: transcript.latestUserID } : {}),
     ...(transcript.latestUserAt !== undefined ? { latestUserAt: transcript.latestUserAt } : {}),
   }
@@ -1059,6 +1292,8 @@ export interface SessionState {
   lastUserCount?: number
   /** Stable ID of the newest user message already evaluated for task-end updates. */
   lastUserID?: string
+  /** Bounded extractive milestones from evaluated turns, retained when compaction removes them. */
+  directionDigest?: string[]
   createdAt: number
   updatedAt: number
 }
@@ -1082,6 +1317,8 @@ export function readSessionState(value: unknown, now: number = Date.now()): Sess
   if (typeof raw.lastUserID === "string" && raw.lastUserID.trim()) {
     state.lastUserID = raw.lastUserID.trim().slice(0, 160)
   }
+  const directionDigest = capDigestEntries(raw.directionDigest, DIRECTION_LIMITS)
+  if (directionDigest.length) state.directionDigest = directionDigest
   return state
 }
 

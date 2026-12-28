@@ -208,40 +208,61 @@ test("external dispatcher preset titles are evaluated and renamed at task comple
   }
 })
 
-test("task-end updates only send the new task, never the original request as an anchor", async () => {
+test("task-end updates title from the rolling mainline and recent multi-turn window", async () => {
   const started = 1_798_420_600_000
-  const sessionID = "ses_task_end_focus"
+  const sessionID = "ses_task_end_direction"
   const staleTitle = "💻 Git 用户名｜全局改名"
-  const nextTitle = "💬 多智能体协作｜启用与监控"
+  const nextTitle = "💻 OpenCode 定制｜插件与模型调优"
   const originalRequest = "把全局 Git 用户名从 old 改为 new"
-  const originalAnswer = "全局 git 用户名已改好，仅影响之后的新提交。"
-  const currentRequest = "我现在安装的 oh-my-opencode 插件，多智能体协作是怎么做的？"
-  const currentAnswer = "它依靠 OpenCode 原生子代理协作。"
+  const originalAnswer =
+    "GIT_RAW_ANSWER：已修改全局 Git 用户名，这个旧任务的详细结论不应该整段反复发送给标题模型；旧任务已经完全结束，不应让这句历史结论影响后续对所有新任务和当前会话主线的判断。"
+  const turns = [
+    [originalRequest, originalAnswer],
+    ["oh-my-opencode 插件，多智能体协作是怎么做的？", "它依靠 OpenCode 原生子代理协作。"],
+    ["Go 套餐的模型应该怎么配置？", "已保存 Go 套餐的模型路由。"],
+    ["Context Mode 应该怎么接入？", "已接入 Context Mode 并验证。"],
+    ["插件设置页的入口在哪里？", "入口在 设置 → 会话自动命名。"],
+    ["自动标题总是回到 Git，应该按整个会话主线命名", "已改为持续更新的会话方向简报。"],
+  ] as const
+  const contextMessages = turns.flatMap(([user, answer], index) => [
+    { id: `usr_${index + 1}`, type: "user", time: { created: started + index * 100 }, text: user },
+    {
+      id: `msg_${index + 1}`,
+      type: "assistant",
+      time: { created: started + index * 100 + 10 },
+      content: [{ type: "text", text: answer }],
+    },
+  ])
   const harness = createHarness({
     sessions: [
       {
         id: sessionID,
         title: staleTitle,
         location: LOCATION,
-        time: { created: started, updated: started + 1_000 },
+        time: { created: started, updated: started + 10_000 },
       },
     ],
-    contextMessages: [
-      { type: "user", text: originalRequest },
-      { type: "assistant", content: [{ type: "text", text: originalAnswer }] },
-      { type: "user", text: currentRequest },
-      { type: "assistant", content: [{ type: "text", text: currentAnswer }] },
-    ],
+    stored: {
+      [`auto-title:v1:${sessionID}`]: {
+        autoTitle: staleTitle,
+        manual: false,
+        lastUserCount: 5,
+        lastUserID: "usr_5",
+        createdAt: started + 10,
+        updatedAt: started + 500,
+      },
+    },
+    contextMessages,
     fetchedTitles: [nextTitle],
   })
+  let dispose: (() => Promise<void>) | undefined
   try {
-    const dispose = await plugin.setup(harness.ctx)
-    assert.equal(typeof dispose, "function")
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
     const idle = harness.hooks.get("experimental.idle")
     assert.ok(idle)
     idle({ sessionID, background: [] })
 
-    await waitFor(() => harness.sessions.get(sessionID)?.title === nextTitle, "focused task-end rename")
+    await waitFor(() => harness.sessions.get(sessionID)?.title === nextTitle, "direction-aware task-end rename")
     assert.equal(harness.fetchCalls, 1)
     assert.equal(harness.updateCalls.length, 1)
     assert.equal(harness.updateCalls[0]?.title, nextTitle)
@@ -249,35 +270,66 @@ test("task-end updates only send the new task, never the original request as an 
     const body = harness.requestBodies[0] as { messages?: Array<{ role: string; content: string }> }
     const prompt = body.messages?.find((message) => message.role === "user")?.content ?? ""
     assert.equal(prompt.includes(`Current title: ${staleTitle}`), true)
-    assert.equal(prompt.includes("Current task (latest request and its answer)"), true)
-    assert.equal(prompt.includes(currentRequest), true)
-    assert.equal(prompt.includes(currentAnswer), true)
-    assert.equal(prompt.includes(originalRequest), false)
+    assert.equal(prompt.includes("Conversation direction brief"), true)
+    assert.equal(prompt.includes("Do not title it after just the last question or after one early task"), true)
+    assert.equal(prompt.includes("按整个会话主线命名"), true)
+    assert.equal(prompt.includes("已改为持续更新的会话方向简报。"), true)
+    assert.equal(prompt.includes("Go 套餐的模型应该怎么配置？"), true)
+    assert.equal(prompt.includes("Context Mode 应该怎么接入？"), true)
+    assert.equal(prompt.includes("多智能体协作是怎么做的"), true)
     assert.equal(prompt.includes(originalAnswer), false)
     assert.equal(prompt.includes("Original user message"), false)
+    assert.equal(prompt.includes("Current task (latest request and its answer)"), false)
+    const [earlier, recent] = prompt.split("Recent exchanges")
+    assert.ok(earlier && recent)
+    assert.match(earlier!, /Earlier milestones/)
+    assert.match(earlier!, /把全局 Git 用户名从 old 改为 new/)
+    assert.equal(recent!.includes("把全局 Git 用户名"), false)
+    assert.match(recent!, /Context Mode 应该怎么接入？/)
 
     const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
     assert.equal(state.manual, false)
     assert.equal(state.autoTitle, nextTitle)
-    assert.equal(state.lastUserCount, 2)
+    assert.equal(state.lastUserCount, 6)
+    assert.equal(state.lastUserID, "usr_6")
+    const digest = state.directionDigest as string[]
+    assert.equal(digest.length, 6)
+    assert.match(digest[0]!, /全局 Git 用户名/)
+    assert.match(digest[5]!, /会话方向简报/)
     const decisions = harness.storage.get("decisions:v1") as Array<Record<string, unknown>>
     assert.equal(decisions[0]?.action, "renamed")
     assert.equal(decisions[0]?.previousTitle, staleTitle)
     assert.equal(decisions[0]?.title, nextTitle)
     assert.equal(decisions[0]?.reason, "任务结束评估 · 模型更新标题")
-    if (typeof dispose === "function") await dispose()
   } finally {
+    if (dispose) await dispose()
     harness.restore()
   }
 })
 
-test("task-end follow-ups evaluate only their new turn and can KEEP a still-accurate title", async () => {
+test("task-end follow-ups evaluate the new turn with mainline context and can KEEP a still-accurate title", async () => {
   const started = 1_798_420_700_000
   const sessionID = "ses_task_end_followup"
   const title = "💬 多智能体协作｜启用与监控"
   const earlierRequest = "多智能体插件怎么协作？"
   const followupRequest = "如果要使用这个模式，该怎么监控管理？"
   const followupAnswer = "在 Orchestrator 模式中查看子代理状态与任务列表。"
+  const turns = [
+    ["把全局 Git 用户名从 old 改为 new", "全局 git 用户名已改好。"],
+    [earlierRequest, "它依靠原生子代理协作。"],
+    ["这种模式有哪些角色分工？", "Planner 负责拆解，Executor 负责实现。"],
+    ["如何切换到 Orchestrator 模式？", "在设置中启用并选择该模式。"],
+    [followupRequest, followupAnswer],
+  ] as const
+  const contextMessages = turns.flatMap(([user, answer], index) => [
+    { id: `usr_${index + 1}`, type: "user", time: { created: started + index * 100 }, text: user },
+    {
+      id: `msg_${index + 1}`,
+      type: "assistant",
+      time: { created: started + index * 100 + 10 },
+      content: [{ type: "text", text: answer }],
+    },
+  ])
   const harness = createHarness({
     sessions: [
       {
@@ -291,31 +343,25 @@ test("task-end follow-ups evaluate only their new turn and can KEEP a still-accu
       [`auto-title:v1:${sessionID}`]: {
         autoTitle: title,
         manual: false,
-        lastUserCount: 2,
+        lastUserCount: 4,
+        lastUserID: "usr_4",
         createdAt: started + 10,
         updatedAt: started + 20,
       },
     },
-    contextMessages: [
-      { type: "user", text: "把全局 Git 用户名从 old 改为 new" },
-      { type: "assistant", content: [{ type: "text", text: "全局 git 用户名已改好。" }] },
-      { type: "user", text: earlierRequest },
-      { type: "assistant", content: [{ type: "text", text: "它依靠原生子代理协作。" }] },
-      { type: "user", text: followupRequest },
-      { type: "assistant", content: [{ type: "text", text: followupAnswer }] },
-    ],
+    contextMessages,
     fetchedTitles: ["KEEP"],
   })
+  let dispose: (() => Promise<void>) | undefined
   try {
-    const dispose = await plugin.setup(harness.ctx)
-    assert.equal(typeof dispose, "function")
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
     const idle = harness.hooks.get("experimental.idle")
     assert.ok(idle)
     idle({ sessionID, background: [] })
 
     await waitFor(() => {
       const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown> | undefined
-      return state?.lastUserCount === 3
+      return state?.lastUserCount === 5 && state?.lastUserID === "usr_5"
     }, "follow-up evaluation state")
     assert.equal(harness.sessions.get(sessionID)?.title, title)
     assert.equal(harness.fetchCalls, 1)
@@ -325,18 +371,26 @@ test("task-end follow-ups evaluate only their new turn and can KEEP a still-accu
     const prompt = body.messages?.find((message) => message.role === "user")?.content ?? ""
     assert.equal(prompt.includes(followupRequest), true)
     assert.equal(prompt.includes(followupAnswer), true)
-    assert.equal(prompt.includes(earlierRequest), false)
-    assert.equal(prompt.includes("全局 Git 用户名"), false)
-    assert.equal(prompt.includes("全局 git 用户名已改好"), false)
+    assert.equal(prompt.includes(earlierRequest), true)
+    assert.equal(prompt.includes("这种模式有哪些角色分工？"), true)
+    assert.equal(prompt.includes("Original user message"), false)
+    assert.equal(prompt.includes("Current task (latest request and its answer)"), false)
+    const [earlier, recent] = prompt.split("Recent exchanges")
+    assert.ok(earlier && recent)
+    assert.equal(recent!.includes("把全局 Git 用户名"), false)
+    assert.match(recent!, /多智能体插件怎么协作？/)
 
     const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
     assert.equal(state.manual, false)
     assert.equal(state.autoTitle, title)
+    const digest = state.directionDigest as string[]
+    assert.equal(digest.length, 5)
+    assert.match(digest[4]!, /该怎么监控管理/)
     const decisions = harness.storage.get("decisions:v1") as Array<Record<string, unknown>>
     assert.equal(decisions[0]?.action, "kept")
     assert.equal(decisions[0]?.reason, "任务结束评估 · 模型选择保持")
-    if (typeof dispose === "function") await dispose()
   } finally {
+    if (dispose) await dispose()
     harness.restore()
   }
 })
@@ -392,6 +446,8 @@ test("task-end resumes after compaction even when the active user count drops", 
     assert.equal(harness.updateCalls.length, 1)
     const body = harness.requestBodies[0] as { messages?: Array<{ role: string; content: string }> }
     const prompt = body.messages?.find((message) => message.role === "user")?.content ?? ""
+    assert.equal(prompt.includes("Conversation direction brief"), true)
+    assert.equal(prompt.includes("Recent exchanges"), true)
     assert.equal(prompt.includes("压缩完成后继续处理新任务"), true)
     assert.equal(prompt.includes("已开始处理这个新任务。"), true)
 
@@ -400,8 +456,162 @@ test("task-end resumes after compaction even when the active user count drops", 
     assert.equal(state.autoTitle, nextTitle)
     assert.equal(state.lastUserCount, 1)
     assert.equal(state.lastUserID, "usr_after_compaction")
+    assert.deepEqual(state.directionDigest, [
+      "User: 压缩完成后继续处理新任务 → Assistant: 已开始处理这个新任务。",
+    ])
     if (typeof dispose === "function") await dispose()
   } finally {
+    harness.restore()
+  }
+})
+
+test("task-end keeps rolling mainline milestones after compaction removes evaluated turns", async () => {
+  const started = 1_798_420_900_000
+  const sessionID = "ses_compacted_direction_digest"
+  const staleTitle = "💻 Git 用户名｜全局改名"
+  const nextTitle = "💻 OpenCode 定制｜插件与模型调优"
+  const earlierMilestones = [
+    "User: 配置多智能体插件与模型路由 → Assistant: 已启用编排器并配置模型套餐。",
+    "User: 优化 OpenCode 设置页与上下文模式 → Assistant: 已完成接入并整理设置入口。",
+  ]
+  const harness = createHarness({
+    sessions: [
+      {
+        id: sessionID,
+        title: staleTitle,
+        location: LOCATION,
+        time: { created: started, updated: started + 9_000 },
+      },
+    ],
+    stored: {
+      [`auto-title:v1:${sessionID}`]: {
+        autoTitle: staleTitle,
+        manual: false,
+        lastUserCount: 8,
+        lastUserID: "usr_removed_by_compaction",
+        directionDigest: earlierMilestones,
+        createdAt: started + 10,
+        updatedAt: started + 100,
+      },
+    },
+    contextMessages: [
+      {
+        id: "usr_after_compaction",
+        type: "user",
+        time: { created: started + 8_000 },
+        text: "现在继续完善自动标题的主线判断",
+      },
+      {
+        id: "msg_after_compaction",
+        type: "assistant",
+        time: { created: started + 8_100 },
+        content: [{ type: "text", text: "已改为滚动方向摘要。" }],
+      },
+    ],
+    fetchedTitles: [nextTitle],
+  })
+  let dispose: (() => Promise<void>) | undefined
+  try {
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
+    const idle = harness.hooks.get("experimental.idle")
+    assert.ok(idle)
+    idle({ sessionID, background: [] })
+
+    await waitFor(() => harness.sessions.get(sessionID)?.title === nextTitle, "post-compaction direction rename")
+    const body = harness.requestBodies[0] as { messages?: Array<{ role: string; content: string }> }
+    const prompt = body.messages?.find((message) => message.role === "user")?.content ?? ""
+    assert.equal(prompt.includes("Conversation direction brief"), true)
+    assert.equal(prompt.includes("Earlier milestones"), true)
+    assert.equal(prompt.includes("配置多智能体插件与模型路由"), true)
+    assert.equal(prompt.includes("优化 OpenCode 设置页与上下文模式"), true)
+    assert.equal(prompt.includes("现在继续完善自动标题的主线判断"), true)
+    assert.equal(prompt.includes("已改为滚动方向摘要。"), true)
+
+    const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
+    assert.equal(state.autoTitle, nextTitle)
+    assert.equal(state.lastUserID, "usr_after_compaction")
+    assert.deepEqual(state.directionDigest, [
+      ...earlierMilestones,
+      "User: 现在继续完善自动标题的主线判断 → Assistant: 已改为滚动方向摘要。",
+    ])
+  } finally {
+    if (dispose) await dispose()
+    harness.restore()
+  }
+})
+
+test("idle initializes a rolling direction digest without a new model call", async () => {
+  const started = 1_798_421_000_000
+  const sessionID = "ses_direction_digest_seed"
+  const title = "💻 OpenCode 定制｜插件与模型调优"
+  const harness = createHarness({
+    sessions: [
+      {
+        id: sessionID,
+        title,
+        location: LOCATION,
+        time: { created: started, updated: started + 2_000 },
+      },
+    ],
+    stored: {
+      [`auto-title:v1:${sessionID}`]: {
+        autoTitle: title,
+        manual: false,
+        lastUserCount: 2,
+        createdAt: started + 10,
+        updatedAt: started + 100,
+      },
+    },
+    contextMessages: [
+      {
+        id: "usr_1",
+        type: "user",
+        time: { created: started + 20 },
+        text: "配置多智能体插件",
+      },
+      {
+        id: "msg_1",
+        type: "assistant",
+        time: { created: started + 30 },
+        content: [{ type: "text", text: "已启用编排器。" }],
+      },
+      {
+        id: "usr_2",
+        type: "user",
+        time: { created: started + 40 },
+        text: "再接入上下文模式",
+      },
+      {
+        id: "msg_2",
+        type: "assistant",
+        time: { created: started + 50 },
+        content: [{ type: "text", text: "上下文模式已接入。" }],
+      },
+    ],
+  })
+  let dispose: (() => Promise<void>) | undefined
+  try {
+    dispose = (await plugin.setup(harness.ctx)) as () => Promise<void>
+    const idle = harness.hooks.get("experimental.idle")
+    assert.ok(idle)
+    idle({ sessionID, background: [] })
+    await waitFor(() => {
+      const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown> | undefined
+      return Array.isArray(state?.directionDigest) && (state.directionDigest as string[]).length === 2
+    }, "seeded rolling direction digest")
+    assert.equal(harness.fetchCalls, 0)
+    assert.equal(harness.updateCalls.length, 0)
+    assert.equal(harness.sessions.get(sessionID)?.title, title)
+    assert.equal(harness.storage.has("decisions:v1"), false)
+    const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
+    assert.equal(state.lastUserCount, 2)
+    assert.equal(state.manual, false)
+    assert.equal(state.autoTitle, title)
+    assert.match((state.directionDigest as string[])[0]!, /配置多智能体插件/)
+    assert.equal(state.lastUserID, undefined)
+    assert.equal(state.updatedAt, started + 100)
+  } finally {
+    if (dispose) await dispose()
     harness.restore()
   }
 })
@@ -591,6 +801,12 @@ test("a failed manual normalization keeps the manual-title marker", async () => 
     assert.equal(harness.fetchCalls, 1)
     assert.equal(harness.updateCalls.length, 0)
     assert.equal(harness.sessions.get(sessionID)?.title, manualTitle)
+    const body = harness.requestBodies[0] as { messages?: Array<{ role: string; content: string }> }
+    const prompt = body.messages?.find((message) => message.role === "user")?.content ?? ""
+    assert.equal(prompt.includes(`Current title: ${manualTitle}`), true)
+    assert.equal(prompt.includes("Conversation direction brief"), true)
+    assert.equal(prompt.includes("Recent exchanges"), true)
+    assert.equal(prompt.includes("完成 Sourcewright 1A 的文档与源码引擎修复"), true)
     const state = harness.storage.get(`auto-title:v1:${sessionID}`) as Record<string, unknown>
     assert.equal(state.manual, true)
     assert.equal(state.autoTitle, undefined)

@@ -22,6 +22,8 @@ import {
   readSessionState,
   splitSegmentedTitle,
   summarizeConversation,
+  summarizeConversationDirection,
+  summarizeTaskDirection,
   summarizeTaskUpdate,
   wasPresetTitleMarkedManual,
   type TitleDecision,
@@ -72,7 +74,7 @@ test("normalizeOptions defaults to local mode and normalizes custom model fields
   })
 })
 
-test("buildCustomTitleUserPrompt keeps task-end updates focused on the current task", () => {
+test("buildCustomTitleUserPrompt asks for the overall direction instead of one task", () => {
   const initial = buildCustomTitleUserPrompt({ firstUserText: "Fix </message> parser" })
   assert.match(initial, /<message>/)
   assert.match(initial, /Reply with only the title in the required format/)
@@ -81,19 +83,25 @@ test("buildCustomTitleUserPrompt keeps task-end updates focused on the current t
 
   const update = buildCustomTitleUserPrompt({
     firstUserText: "Debug login",
-    currentTitle: "登录接口500鉴权排查",
-    taskText: "User: 现在讨论 Docker 部署\n\nAssistant: 已整理部署步骤",
+    currentTitle: "🔍 登录接口 500｜鉴权排查",
+    directionText:
+      "Earlier milestones:\n- User: 修改全局 Git 用户名\n\nRecent exchanges:\nUser: 现在讨论 Docker 部署\n\nAssistant: 已整理部署步骤",
   })
-  assert.match(update, /Current title: 登录接口500鉴权排查/)
+  assert.match(update, /Current title: 🔍 登录接口 500｜鉴权排查/)
   assert.match(update, /reply with exactly: KEEP/i)
-  assert.match(update, /wordy, repeats the same idea across both parts/)
-  assert.match(update, /Current task \(latest request and its answer\)/)
+  assert.match(update, /overall direction of this conversation/)
+  assert.match(update, /current title is only a candidate/)
+  assert.match(update, /main direction across turns/)
+  assert.match(update, /Do not title it after just the last question or after one early task/)
+  assert.match(update, /long or repeated early topic that has been superseded/)
+  assert.match(update, /umbrella theme/)
+  assert.match(update, /Conversation direction brief/)
+  assert.match(update, /修改全局 Git 用户名/)
   assert.match(update, /现在讨论 Docker 部署/)
   assert.match(update, /已整理部署步骤/)
   assert.equal(update.includes("Debug login"), false)
   assert.equal(update.includes("Original user message"), false)
-  assert.match(update, /current title may be stale/)
-  assert.match(update, /follow-up questions/)
+  assert.equal(update.includes("Current task (latest request and its answer)"), false)
 })
 
 test("buildNativeTitlePrompt is format-aware and stays compact", () => {
@@ -284,6 +292,111 @@ test("summarizeTaskUpdate resets progress after compaction removes the anchor or
 
   // No new messages since the last update: legacy state remains idle rather than re-calling the model.
   assert.equal(summarizeTaskUpdate(compacted, { lastUserCount: 13, updatedAt: 600 }).taskText, "")
+})
+
+test("summarizeTaskDirection builds a rolling mainline from earlier milestones and a recent multi-turn window", () => {
+  const turns = [
+    ["全局 Git 用户名", "把全局 Git 用户名从 old 改为 new", "OLD_RAW_ANSWER：已修改全局 Git 用户名。"],
+    ["多智能体插件", "配置多智能体插件的协作方式", "已启用编排器与子代理。"],
+    ["Go 套餐模型", "配置 Go 套餐的模型路由", "已保存模型套餐配置。"],
+    ["Context Mode", "接入 Context Mode 并验证", "上下文模式已接入。"],
+    ["设置页", "优化插件设置页的交互", "设置页已整理。"],
+    ["主线判断", "修复自动标题的主线判断", "正在补回归测试。"],
+  ] as const
+  const messages = turns.flatMap(([, user, assistant], index) => [
+    { id: `usr_${index + 1}`, type: "user", time: { created: 100 + index * 10 }, text: user },
+    {
+      id: `msg_${index + 1}`,
+      type: "assistant",
+      time: { created: 105 + index * 10 },
+      content: [{ type: "text", text: assistant }],
+    },
+  ])
+
+  const first = summarizeTaskDirection(messages, { lastUserID: "usr_5", updatedAt: 140 })
+  assert.equal(first.userCount, 6)
+  assert.equal(first.taskText, "User: 修复自动标题的主线判断\n\nAssistant: 正在补回归测试。")
+  assert.equal(first.latestUserID, "usr_6")
+  assert.equal(first.digest.length, 6)
+  const [earlier, recent] = first.directionText.split("Recent exchanges")
+  assert.ok(earlier && recent)
+  assert.match(earlier!, /Earlier milestones/)
+  assert.match(earlier!, /全局 Git 用户名/)
+  assert.match(earlier!, /配置多智能体插件的协作方式/)
+  // The newest four turns stay readable; older turns are compact milestones, not raw transcript blocks.
+  assert.match(recent!, /User: 配置 Go 套餐的模型路由/)
+  assert.match(recent!, /User: 修复自动标题的主线判断/)
+  assert.equal(recent!.includes("OLD_RAW_ANSWER"), false)
+  assert.equal(first.directionText.includes("Current task (latest request"), false)
+
+  const nextMessages = [
+    ...messages,
+    { id: "usr_7", type: "user", time: { created: 170 }, text: "继续检查压缩后的主线连续性" },
+    { id: "msg_7", type: "assistant", time: { created: 175 }, content: [{ type: "text", text: "压缩后仍保留主线。" }] },
+  ]
+  const next = summarizeTaskDirection(nextMessages, { lastUserID: "usr_6", updatedAt: 150 }, first.digest)
+  assert.equal(next.taskText, "User: 继续检查压缩后的主线连续性\n\nAssistant: 压缩后仍保留主线。")
+  assert.equal(next.digest.length, 7)
+  assert.match(next.digest[0]!, /全局 Git 用户名/)
+  assert.match(next.digest.at(-1)!, /压缩后仍保留主线/)
+  assert.match(next.directionText, /Earlier milestones/)
+  assert.match(next.directionText, /继续检查压缩后的主线连续性/)
+})
+
+test("summarizeTaskDirection keeps the rolling digest across compaction and bounds it", () => {
+  const previousDigest = [
+    "User: 配置多智能体插件与模型路由 → Assistant: 已启用编排器并配置模型。",
+    "User: 优化 OpenCode 设置页 → Assistant: 已完成设置页整理。",
+    "User: 排查插件加载问题 → Assistant: 已修复加载流程。",
+  ]
+  const compacted = [
+    { id: "usr_after", type: "user", time: { created: 900 }, text: "压缩后继续做自动标题的主线判断" },
+    { id: "msg_after", type: "assistant", time: { created: 910 }, content: [{ type: "text", text: "已恢复上下文并继续。" }] },
+  ]
+  const limits = {
+    maxDigestEntries: 3,
+    maxDigestEntryChars: 90,
+    maxDigestChars: 300,
+    maxRecentTurns: 2,
+    maxRecentChars: 400,
+    maxMessageChars: 120,
+  }
+  const result = summarizeTaskDirection(
+    compacted,
+    { lastUserCount: 9, lastUserID: "usr_removed", updatedAt: 50 },
+    previousDigest,
+    limits,
+  )
+  assert.equal(result.taskText, "User: 压缩后继续做自动标题的主线判断\n\nAssistant: 已恢复上下文并继续。")
+  assert.equal(result.digest.length, 3)
+  assert.equal(result.digest[0], previousDigest[1])
+  assert.equal(result.digest[1], previousDigest[2])
+  assert.match(result.digest[2]!, /压缩后继续做自动标题的主线判断/)
+  assert.match(result.directionText, /配置多智能体插件与模型路由/)
+  assert.match(result.directionText, /压缩后继续做自动标题的主线判断/)
+  assert.match(result.directionText, /最后|last turns are the strongest evidence/)
+})
+
+test("summarizeConversationDirection shows the whole active conversation without a stored digest", () => {
+  const topics = ["初始需求", "后续任务", "任务三", "任务四", "任务五"]
+  const messages = topics.flatMap((topic) => [
+    { type: "user", text: topic },
+    { type: "assistant", content: [{ type: "text", text: `${topic}结论` }] },
+  ])
+  const direction = summarizeConversationDirection(messages)
+  assert.match(direction.directionText, /Earlier milestones/)
+  assert.match(direction.directionText, /初始需求/)
+  assert.match(direction.directionText, /Recent exchanges/)
+  assert.match(direction.directionText, /后续任务/)
+  assert.match(direction.directionText, /任务五/)
+  assert.equal(direction.digest.length, 5)
+  assert.match(direction.digest[0]!, /初始需求/)
+  assert.match(direction.digest[4]!, /任务五/)
+  assert.deepEqual(summarizeConversationDirection(undefined), {
+    userCount: 0,
+    directionText: "",
+    digest: [],
+  })
 })
 
 test("summarizeConversation tolerates attachment-only and non-array input", () => {
@@ -511,6 +624,24 @@ test("session state preserves provisional preset titles separately from tracked 
       createdAt: 100,
       updatedAt: 200,
     },
+  )
+  const withDigest = readSessionState({
+    manual: false,
+    autoTitle: "💻 插件｜修复",
+    lastUserID: "usr_123",
+    directionDigest: ["  User: 修复\n主线  ", "", 42, "x".repeat(260)],
+    createdAt: 100,
+    updatedAt: 200,
+  })
+  assert.ok(withDigest?.directionDigest)
+  assert.equal(withDigest!.directionDigest!.length, 2)
+  assert.equal(withDigest!.directionDigest![0], "User: 修复 主线")
+  assert.equal(Array.from(withDigest!.directionDigest![1]!).length, 200)
+  assert.equal(withDigest!.directionDigest![1]!.endsWith("…"), true)
+  assert.equal(
+    readSessionState({ manual: false, directionDigest: "not-an-array", createdAt: 100, updatedAt: 200 })
+      ?.directionDigest,
+    undefined,
   )
 })
 
