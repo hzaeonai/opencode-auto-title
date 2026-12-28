@@ -5,7 +5,7 @@
 
 <p><strong>OpenCode V2 自动标题插件：默认复用原生 title 调用、不新增模型请求，也可切换自定义 OpenAI 兼容模型；桌面与终端统一把会话命名为「图标 对象｜目标」。</strong></p>
 
-<p><a href="#modes"><strong>核心模式</strong></a> &nbsp;·&nbsp; <a href="#titles"><strong>标题格式</strong></a> &nbsp;·&nbsp; <a href="#quick-start"><strong>快速开始</strong></a> &nbsp;·&nbsp; <a href="#boundaries"><strong>边界与安全</strong></a> &nbsp;·&nbsp; <a href="#development"><strong>开发</strong></a></p>
+<p><a href="#modes"><strong>核心模式</strong></a> &nbsp;·&nbsp; <a href="#titles"><strong>标题格式</strong></a> &nbsp;·&nbsp; <a href="#quick-start"><strong>快速开始</strong></a> &nbsp;·&nbsp; <a href="#boundaries"><strong>边界与安全</strong></a> &nbsp;·&nbsp; <a href="#compatibility"><strong>升级兼容</strong></a> &nbsp;·&nbsp; <a href="#development"><strong>开发</strong></a></p>
 
 <!-- stack-readme:metadata -->
 <p>
@@ -93,17 +93,17 @@
 - **网络**：带 Key 的请求只允许 HTTPS 或本机回环 HTTP，回环 IPv4 必须是严格完整的 `127.0.0.0/8` 四段地址，并拒绝重定向。
 - **用量隐私**：「模型消耗」只统计插件发起的自定义模型请求，不含本地零调用复用或 OpenCode 自身其他调用；响应带 `usage` 时记录实际 token，否则按字符估算并标注，只保存每日聚合数字，不保存草稿、密钥或逐条请求内容。
 - **自定义范围与本地状态**：仅支持 OpenAI 兼容 `/chat/completions`，费用由自定义模型服务计费；用于生成标题的会话摘录会发送到该端点，请按对话数据的保密要求选择可信服务。插件会在本地 KV 的会话状态中保存有限的滚动方向里程碑（已评估轮次的短摘录，最多 12 条、2500 字符，自动裁剪，人工改名会清空），不写入决策记录或日志。
-- **实验接口**：GUI 与 `experimental.idle` hook 属 OpenCode V2 实验接口，其余核心入口也按宿主能力动态探测，不依赖固定版本号判断。
+- **实验接口**：GUI 与 `experimental.idle` hook 属 OpenCode V2 实验接口；其他宿主面会在运行时按需探测，降级边界见[升级兼容策略](#compatibility)。
 
 <a name="compatibility"></a>
 
 ## 升级兼容策略
 
-- **已验证宿主**：OpenCode 2.6.7（`@opencode/plugin` 2.6.7，Desktop GUI contract 1.22，随包声明同步到 1.23）。包声明 `peerDependencies` 为 `>=2.6.7 <3.0.0`：2.x 次版本漂移靠运行时降级避免“一个接口改名导致整个插件加载失败”；3.0 仍需真实升级复验后才放宽范围。
-- **服务端探测**：启动时检查 `storage`、`location`、`session.get/context/update/list/hook`、`event.subscribe` 与 `rpc.register`。`title`、`experimental.idle`、事件订阅、RPC 各自独立注册失败/缺失只关闭对应能力；存储不可用时退回进程内存（设置不落盘），位置不可用时停止标题自动化而不是报错。
-- **RPC 与 hook 形状**：RPC 定义兼容 `@opencode/plugin/rpc` 的命名空间导出、默认导出和直接 `define`，缺失时只是不注册桌面 RPC；hook 注册兼容函数或 `{ dispose }` 清理句柄。标题事件不再假定 `event.system` 一定是数组，形状变化时保留宿主原生请求。
-- **桌面端**：`gui/compat.ts` 在 `plugin.defineWindow` 回调开头核对实际用到的 `ctx` 原语及 `Server/Toast/Layout/Tabs/Menu/Secrets` 方法；宿主 GUI 契约变化时只禁用本插件的桌面设置窗口，服务端与 TUI 不受影响。
-- **升级复验**：改动后运行 `npm run check`；升级 OpenCode 时先查 `@opencode/client` 生成类型里的 `@deprecated ... Removed in the next minor` 提示，再实机打开设置页、触发一次首命名和任务结束命名，并检查日志里没有 `[opencode-auto-title]` 降级告警。
+- **已验证宿主**：OpenCode 2.6.7（`@opencode/plugin` 2.6.7；插件清单声明 `contract = "1.22"`，已安装宿主随附的 GUI 类型声明为 contract 1.23）。`peerDependencies` 保持 `>=2.6.7 <3.0.0`：2.x 内靠运行时探测与降级降低接口漂移的影响，3.0 仍需真实升级复验后才放宽范围。当前版本已实测桌面设置页、最近决策分页与刷新，以及 TUI `/auto-title` 菜单。
+- **服务端探测与存储**：启动时探测 `storage.get/set/remove`、`location.directory`、`session.get/context/update/list/hook`、`event.subscribe`、`rpc.register`。完整存储保留宿主读写错误语义；只有存储缺失或不完整时才退回进程内存并记录告警（设置仅本次进程有效、不落盘）。`location.directory` 缺失时禁用当前工作区的标题自动化并记录告警。`session.get/context/update/list` 仍是标题读写与统计的业务依赖，不在可选降级范围内；若未来宿主移除这些核心能力，需要适配后使用。
+- **hook 与 RPC 形状**：`title`、`experimental.idle`、事件订阅、RPC 各自独立注册，缺失或失败只关闭对应能力；无 `session.hook` 或某个 hook 被拒绝时不阻断其他 hook、RPC 与存储初始化。RPC 定义兼容 `@opencode/plugin/rpc` 的命名空间导出、默认导出和直接 `define`，不可用时只是不注册 RPC（依赖它的桌面设置页与 TUI 菜单不可用）。hook 与 RPC 的清理句柄都兼容函数或 `{ dispose }` 对象。标题 hook 不再假定 `event.system` 一定是数组，结构变化时保留宿主原生请求，让原生标题调用继续兜底。
+- **桌面端与 TUI 端**：`gui/compat.ts` 在 `plugin.defineWindow` 回调开头核对实际用到的 `ctx` 原语及 `Server/Toast/Layout/Tabs/Menu/Secrets` 方法，且兼容函数形态的宿主服务代理；GUI 契约不匹配时只禁用本插件的桌面窗口并写 `[opencode-auto-title]` 告警。TUI 菜单单独检查 `client.rpc`、`keymap.layer`、`ui.toast.show` 与 `dialog.alert/select/prompt`，缺失时只跳过 `/auto-title` 菜单，不影响服务端自动命名。
+- **升级复验**：改动后运行 `npm run check`（当前为类型检查 + 61 项单测，含可调用代理宿主、核心接口缺失与各 hook/RPC 独立降级用例）。升级 OpenCode 时先查 `@opencode/client` 生成类型里的 `@deprecated ... Removed in the next minor` 提示，再实机打开设置页、触发一次首命名和任务结束命名，运行 `/auto-title` 并检查日志里没有 `[opencode-auto-title]` 降级告警。
 
 <a name="development"></a>
 
@@ -118,7 +118,7 @@ npm test           # 仅单元测试
 npm run typecheck  # 仅类型检查
 ```
 
-源码入口：[服务端](src/index.ts) · [桌面设置页](gui/init.ts) · [终端菜单](src/tui.ts) · [RPC 契约](src/rpc.ts)。
+源码入口：[服务端](src/index.ts) · [服务端兼容层](src/compat.ts) · [桌面设置页](gui/init.ts) · [GUI 契约守卫](gui/compat.ts) · [终端菜单](src/tui.ts) · [RPC 契约](src/rpc.ts)。
 
 <a name="license"></a>
 
